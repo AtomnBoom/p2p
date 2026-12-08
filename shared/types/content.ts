@@ -47,6 +47,7 @@ export interface MaterialProposal {
 export interface TestQuestion {
   id: string;
   text: string;
+  image?: AttachmentMeta | null;
   options: string[];
   correctOptionIndices: number[];
   explanation: string;
@@ -55,7 +56,22 @@ export interface TestQuestion {
 export interface MaterialTest {
   id: string;
   materialId: string;
+  subjectId: string;
   title: string;
   questions: TestQuestion[];
+  authorPubKey: string;
   updatedAt: number;
+}
+
+export interface TestProposal {
+  id: string;
+  materialId: string;
+  subjectId: string;
+  proposedByAdminPubKey: string;
+  proposedTitle: string;
+  proposedQuestions: TestQuestion[];
+  status: ProposalStatus;
+  reviewedByOwnerPubKey: string | null;
+  createdAt: number;
+  reviewedAt: number | null;
 }

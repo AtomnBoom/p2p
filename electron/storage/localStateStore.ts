@@ -6,8 +6,11 @@ import { AuditActionType, AuditLogEntry } from '../../shared/types/audit';
 import {
   AttachmentMeta,
   MaterialProposal,
+  MaterialTest,
   StudyMaterial,
   Subject,
+  TestProposal,
+  TestQuestion,
 } from '../../shared/types/content';
 import { GovernanceEvent, MAX_OWNERS } from '../../shared/types/governance';
 import { UserAccount, UserProfileData } from '../../shared/types/user';
@@ -23,6 +26,8 @@ interface PersistedStorage {
   subjects: Subject[];
   materials: StudyMaterial[];
   proposals: MaterialProposal[];
+  tests: MaterialTest[];
+  testProposals: TestProposal[];
   governanceEvents: GovernanceEvent[];
   auditLogs: AuditLogEntry[];
 }
@@ -55,6 +60,8 @@ export class LocalStateStore {
         subjects: parsed.subjects ?? [],
         materials: parsed.materials ?? [],
         proposals: parsed.proposals ?? [],
+        tests: parsed.tests ?? [],
+        testProposals: parsed.testProposals ?? [],
         governanceEvents: parsed.governanceEvents ?? [],
         auditLogs: parsed.auditLogs ?? [],
       };
@@ -69,6 +76,8 @@ export class LocalStateStore {
       subjects: [],
       materials: [],
       proposals: [],
+      tests: [],
+      testProposals: [],
       governanceEvents: [],
       auditLogs: [],
     };
@@ -110,6 +119,14 @@ export class LocalStateStore {
 
   public getProposals(): MaterialProposal[] {
     return this.data.proposals;
+  }
+
+  public getTests(): MaterialTest[] {
+    return this.data.tests;
+  }
+
+  public getTestProposals(): TestProposal[] {
+    return this.data.testProposals;
   }
 
   public getAuditLogs(): AuditLogEntry[] {
@@ -609,23 +626,165 @@ export class LocalStateStore {
     }
   }
 
+  public saveTestOrProposal(payload: {
+    materialId: string;
+    title: string;
+    questions: TestQuestion[];
+  }): GovernanceState {
+    const state = this.getGovernanceState();
+    const myPubKey = this.getLocalPubKey();
+    const me = state.users[myPubKey];
+    if (!me || !me.isVerified) {
+      throw new Error('Ваша учётная запись ещё не подтверждена');
+    }
+
+    const material = this.data.materials.find((m) => m.id === payload.materialId);
+    if (!material) throw new Error('Учебное пособие не найдено');
+
+    const isOwner = state.owners.includes(myPubKey);
+    const isAdmin = state.admins.includes(myPubKey);
+    const isSubjectTeacher =
+      me.role === 'TEACHER' && me.assignedSubjectIds.includes(material.subjectId);
+
+    if (!isOwner && !isAdmin && !isSubjectTeacher) {
+      throw new Error('Редактировать тесты может только преподаватель этого предмета');
+    }
+
+    const now = Date.now();
+
+    if (isAdmin && !isOwner) {
+      const prop: TestProposal = {
+        id: crypto.randomUUID(),
+        materialId: payload.materialId,
+        subjectId: material.subjectId,
+        proposedByAdminPubKey: myPubKey,
+        proposedTitle: payload.title.trim(),
+        proposedQuestions: payload.questions,
+        status: 'PENDING',
+        reviewedByOwnerPubKey: null,
+        createdAt: now,
+        reviewedAt: null,
+      };
+      this.data.testProposals.unshift(prop);
+      this.appendAuditLog(
+        'PROPOSAL_CREATED',
+        prop.id,
+        `Администратор предложил тест «${prop.proposedTitle}» к пособию «${material.title}»`
+      );
+      this.saveToDisk(this.data);
+      return state;
+    }
+
+    const existing = this.data.tests.find((t) => t.materialId === payload.materialId);
+    if (existing) {
+      existing.title = payload.title.trim();
+      existing.questions = payload.questions;
+      existing.updatedAt = now;
+      this.appendAuditLog('MATERIAL_PUBLISHED', existing.id, `Обновлён тест «${existing.title}»`);
+    } else {
+      const created: MaterialTest = {
+        id: crypto.randomUUID(),
+        materialId: payload.materialId,
+        subjectId: material.subjectId,
+        title: payload.title.trim(),
+        questions: payload.questions,
+        authorPubKey: myPubKey,
+        updatedAt: now,
+      };
+      this.data.tests.unshift(created);
+      this.appendAuditLog('MATERIAL_PUBLISHED', created.id, `Создан тест «${created.title}»`);
+    }
+
+    this.saveToDisk(this.data);
+    return state;
+  }
+
+  public reviewTestProposal(
+    proposalId: string,
+    decision: 'APPROVED' | 'REJECTED'
+  ): GovernanceState {
+    const state = this.assertIsOwner();
+    const prop = this.data.testProposals.find((p) => p.id === proposalId);
+    if (!prop || prop.status !== 'PENDING') {
+      throw new Error('Запрос на тест не найден или уже рассмотрен');
+    }
+
+    const now = Date.now();
+    prop.status = decision;
+    prop.reviewedByOwnerPubKey = this.getLocalPubKey();
+    prop.reviewedAt = now;
+
+    if (decision === 'APPROVED') {
+      const existing = this.data.tests.find((t) => t.materialId === prop.materialId);
+      if (existing) {
+        existing.title = prop.proposedTitle;
+        existing.questions = prop.proposedQuestions;
+        existing.updatedAt = now;
+      } else {
+        this.data.tests.unshift({
+          id: crypto.randomUUID(),
+          materialId: prop.materialId,
+          subjectId: prop.subjectId,
+          title: prop.proposedTitle,
+          questions: prop.proposedQuestions,
+          authorPubKey: prop.proposedByAdminPubKey,
+          updatedAt: now,
+        });
+      }
+    }
+
+    this.appendAuditLog(
+      'PROPOSAL_REVIEWED',
+      prop.id,
+      decision === 'APPROVED'
+        ? `Владелец одобрил публикацию теста «${prop.proposedTitle}»`
+        : `Владелец отклонил тест «${prop.proposedTitle}»`
+    );
+    this.saveToDisk(this.data);
+    return state;
+  }
+
+  public recordTestCompletion(testId: string, score: number, total: number): GovernanceState {
+    const state = this.getGovernanceState();
+    const test = this.data.tests.find((t) => t.id === testId);
+    const me = state.users[this.getLocalPubKey()];
+    if (test && me) {
+      this.appendAuditLog(
+        'TEST_COMPLETED',
+        test.id,
+        `${me.profile.fullName} завершил тест «${test.title}» с результатом ${score} из ${total}`
+      );
+      this.saveToDisk(this.data);
+    }
+    return state;
+  }
+
   public exportSyncPayload(): {
     networkId: string;
     users: UserAccount[];
     subjects: Subject[];
     materials: StudyMaterial[];
     proposals: MaterialProposal[];
+    tests: MaterialTest[];
+    testProposals: TestProposal[];
     attachmentBlobs: Record<string, string>;
     governanceEvents: GovernanceEvent[];
     auditLogs: AuditLogEntry[];
   } | null {
     if (!this.data.networkId) return null;
     const attachmentBlobs: Record<string, string> = {};
+    const testImages = [
+      ...this.data.tests.flatMap((t) => t.questions.map((q) => q.image).filter((img): img is AttachmentMeta => Boolean(img))),
+      ...this.data.testProposals.flatMap((tp) =>
+        tp.proposedQuestions.map((q) => q.image).filter((img): img is AttachmentMeta => Boolean(img))
+      ),
+    ];
     const allAttachments = [
       ...this.data.materials.flatMap((m) => (m.bookPdf ? [m.bookPdf, ...m.attachments] : m.attachments)),
       ...this.data.proposals.flatMap((p) =>
         p.proposedBookPdf ? [p.proposedBookPdf, ...p.proposedAttachments] : p.proposedAttachments
       ),
+      ...testImages,
     ];
     for (const att of allAttachments) {
       const b64 = this.exportAttachmentBase64(att);
@@ -638,6 +797,8 @@ export class LocalStateStore {
       subjects: this.data.subjects,
       materials: this.data.materials,
       proposals: this.data.proposals,
+      tests: this.data.tests,
+      testProposals: this.data.testProposals,
       attachmentBlobs,
       governanceEvents: this.data.governanceEvents,
       auditLogs: this.data.auditLogs,
@@ -650,6 +811,8 @@ export class LocalStateStore {
     subjects: Subject[];
     materials?: StudyMaterial[];
     proposals?: MaterialProposal[];
+    tests?: MaterialTest[];
+    testProposals?: TestProposal[];
     attachmentBlobs?: Record<string, string>;
     governanceEvents: GovernanceEvent[];
     auditLogs: AuditLogEntry[];
@@ -701,10 +864,41 @@ export class LocalStateStore {
       }
     }
 
+    for (const remoteTest of remote.tests ?? []) {
+      const localTest = this.data.tests.find((t) => t.id === remoteTest.id);
+      if (!localTest) {
+        this.data.tests.push(remoteTest);
+        changed = true;
+      } else if (remoteTest.updatedAt > localTest.updatedAt) {
+        Object.assign(localTest, remoteTest);
+        changed = true;
+      }
+    }
+
+    for (const remoteTestProp of remote.testProposals ?? []) {
+      const localTestProp = this.data.testProposals.find((p) => p.id === remoteTestProp.id);
+      if (!localTestProp) {
+        this.data.testProposals.push(remoteTestProp);
+        changed = true;
+      } else if (localTestProp.status === 'PENDING' && remoteTestProp.status !== 'PENDING') {
+        Object.assign(localTestProp, remoteTestProp);
+        changed = true;
+      }
+    }
+
     if (remote.attachmentBlobs) {
+      const testImgs = [
+        ...this.data.tests.flatMap((t) => t.questions.map((q) => q.image).filter((img): img is AttachmentMeta => Boolean(img))),
+        ...this.data.testProposals.flatMap((tp) =>
+          tp.proposedQuestions.map((q) => q.image).filter((img): img is AttachmentMeta => Boolean(img))
+        ),
+      ];
       const allAtts = [
-        ...this.data.materials.flatMap((m) => m.attachments),
-        ...this.data.proposals.flatMap((p) => p.proposedAttachments),
+        ...this.data.materials.flatMap((m) => (m.bookPdf ? [m.bookPdf, ...m.attachments] : m.attachments)),
+        ...this.data.proposals.flatMap((p) =>
+          p.proposedBookPdf ? [p.proposedBookPdf, ...p.proposedAttachments] : p.proposedAttachments
+        ),
+        ...testImgs,
       ];
       for (const att of allAtts) {
         const blob = remote.attachmentBlobs[att.sha256Hash];

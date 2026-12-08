@@ -1,7 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import { spawn } from 'child_process';
 import path from 'path';
-import { AttachmentMeta } from '../shared/types/content';
+import { AttachmentMeta, TestQuestion } from '../shared/types/content';
 import { NetworkSnapshot, SystemStatus } from '../shared/types/ipc';
 import { UserProfileData } from '../shared/types/user';
 import { MAX_OWNERS } from '../shared/types/governance';
@@ -56,6 +56,8 @@ function buildSnapshot(store: LocalStateStore, govState: GovernanceState): Netwo
     subjects: store.getSubjects(),
     materials: store.getMaterials(),
     proposals: store.getProposals(),
+    tests: store.getTests(),
+    testProposals: store.getTestProposals(),
     events: govState.appliedEvents,
     auditLogs: store.getAuditLogs(),
     p2pStatus: p2p.getStatus(),
@@ -298,6 +300,60 @@ ipcMain.handle(
   ): Promise<NetworkSnapshot> => {
     const { store, p2p } = ensureCore();
     const govState = store.reviewMaterialProposal(proposalId, decision, comment);
+    p2p.broadcastState();
+    return buildSnapshot(store, govState);
+  }
+);
+
+ipcMain.handle('tests:pick-image', async (): Promise<AttachmentMeta | null> => {
+  const { store } = ensureCore();
+  const options: Electron.OpenDialogOptions = {
+    title: 'Выберите изображение или график к вопросу',
+    filters: [
+      { name: 'Изображения (*.png, *.jpg, *.webp, *.gif)', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'] },
+    ],
+    properties: ['openFile'],
+  };
+  const result = mainWindow
+    ? await dialog.showOpenDialog(mainWindow, options)
+    : await dialog.showOpenDialog(options);
+  const filePath = result.filePaths.at(0);
+  if (result.canceled || !filePath) return null;
+  return store.storeAttachmentFile(filePath);
+});
+
+ipcMain.handle(
+  'tests:save-or-propose',
+  async (
+    _event,
+    payload: { materialId: string; title: string; questions: TestQuestion[] }
+  ): Promise<NetworkSnapshot> => {
+    const { store, p2p } = ensureCore();
+    const govState = store.saveTestOrProposal(payload);
+    p2p.broadcastState();
+    return buildSnapshot(store, govState);
+  }
+);
+
+ipcMain.handle(
+  'tests:review-proposal',
+  async (
+    _event,
+    proposalId: string,
+    decision: 'APPROVED' | 'REJECTED'
+  ): Promise<NetworkSnapshot> => {
+    const { store, p2p } = ensureCore();
+    const govState = store.reviewTestProposal(proposalId, decision);
+    p2p.broadcastState();
+    return buildSnapshot(store, govState);
+  }
+);
+
+ipcMain.handle(
+  'tests:record-completion',
+  async (_event, testId: string, score: number, total: number): Promise<NetworkSnapshot> => {
+    const { store, p2p } = ensureCore();
+    const govState = store.recordTestCompletion(testId, score, total);
     p2p.broadcastState();
     return buildSnapshot(store, govState);
   }

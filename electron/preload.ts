@@ -40,6 +40,13 @@ const api: ElectronAPI = {
     ipcRenderer.invoke('materials:save-or-propose', payload),
   reviewMaterialProposal: (proposalId, decision, comment) =>
     ipcRenderer.invoke('materials:review-proposal', proposalId, decision, comment),
+  pickQuestionImage: () => ipcRenderer.invoke('tests:pick-image'),
+  saveTestOrProposal: (payload) =>
+    ipcRenderer.invoke('tests:save-or-propose', payload),
+  reviewTestProposal: (proposalId, decision) =>
+    ipcRenderer.invoke('tests:review-proposal', proposalId, decision),
+  recordTestCompletion: (testId, score, total) =>
+    ipcRenderer.invoke('tests:record-completion', testId, score, total),
 };
 
 contextBridge.exposeInMainWorld('electronAPI', api);

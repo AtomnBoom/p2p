@@ -2,8 +2,11 @@ import { AuditLogEntry } from './audit';
 import {
   AttachmentMeta,
   MaterialProposal,
+  MaterialTest,
   StudyMaterial,
   Subject,
+  TestProposal,
+  TestQuestion,
 } from './content';
 import { GovernanceEvent, SystemRole } from './governance';
 import { UserAccount, UserProfileData } from './user';
@@ -44,6 +47,8 @@ export interface NetworkSnapshot {
   subjects: Subject[];
   materials: StudyMaterial[];
   proposals: MaterialProposal[];
+  tests: MaterialTest[];
+  testProposals: TestProposal[];
   events: GovernanceEvent[];
   auditLogs: AuditLogEntry[];
   p2pStatus: P2PStatus;
@@ -85,6 +90,23 @@ export interface ElectronAPI {
     proposalId: string,
     decision: 'APPROVED' | 'REJECTED',
     comment?: string
+  ) => Promise<NetworkSnapshot>;
+
+  // Тесты для самопроверки (Этап 5)
+  pickQuestionImage: () => Promise<AttachmentMeta | null>;
+  saveTestOrProposal: (payload: {
+    materialId: string;
+    title: string;
+    questions: TestQuestion[];
+  }) => Promise<NetworkSnapshot>;
+  reviewTestProposal: (
+    proposalId: string,
+    decision: 'APPROVED' | 'REJECTED'
+  ) => Promise<NetworkSnapshot>;
+  recordTestCompletion: (
+    testId: string,
+    score: number,
+    total: number
   ) => Promise<NetworkSnapshot>;
 }
 
