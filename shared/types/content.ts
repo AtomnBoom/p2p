@@ -1,0 +1,59 @@
+export interface Subject {
+  id: string;
+  title: string;
+  description: string;
+  createdByPubKey: string;
+  createdAt: number;
+}
+
+export interface AttachmentMeta {
+  id: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  sha256Hash: string;
+}
+
+export interface StudyMaterial {
+  id: string;
+  subjectId: string;
+  title: string;
+  contentMarkdown: string;
+  attachments: AttachmentMeta[];
+  authorPubKey: string;
+  lastModifiedByPubKey: string;
+  updatedAt: number;
+}
+
+export type ProposalStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
+
+export interface MaterialProposal {
+  id: string;
+  materialId: string | null;
+  subjectId: string;
+  proposedByAdminPubKey: string;
+  proposedTitle: string;
+  proposedContentMarkdown: string;
+  proposedAttachments: AttachmentMeta[];
+  status: ProposalStatus;
+  reviewedByOwnerPubKey: string | null;
+  reviewComment?: string;
+  createdAt: number;
+  reviewedAt: number | null;
+}
+
+export interface TestQuestion {
+  id: string;
+  text: string;
+  options: string[];
+  correctOptionIndices: number[];
+  explanation: string;
+}
+
+export interface MaterialTest {
+  id: string;
+  materialId: string;
+  title: string;
+  questions: TestQuestion[];
+  updatedAt: number;
+}
