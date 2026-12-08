@@ -95,7 +95,7 @@ export function GovernancePanel({
         </div>
       )}
 
-      <section style={{ background: '#f8fafc', padding: '1.25rem', borderRadius: '10px', border: '1px solid #e2e8f0' }}>
+      <section className="edu-card" style={{ padding: '1.35rem' }}>
         <h3 style={{ marginTop: 0 }}>Учебные предметы ({snapshot.subjects.length})</h3>
         {canManage && (
           <form onSubmit={handleCreateSubject} style={{ display: 'flex', gap: '0.5rem', marginBottom: '1rem' }}>
@@ -152,7 +152,7 @@ export function GovernancePanel({
           </div>
         )}
       </section>
-      <section style={{ background: '#f8fafc', padding: '1.25rem', borderRadius: '10px', border: '1px solid #e2e8f0' }}>
+      <section className="edu-card" style={{ padding: '1.35rem' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
           <div>
             <h3 style={{ margin: 0 }}>Участники сети и управление правами</h3>
@@ -161,20 +161,16 @@ export function GovernancePanel({
               {!canGrantMoreOwners && '(достигнут лимит — доступна только передача прав)'}
             </span>
           </div>
-          <button
-            type="button"
-            onClick={handleSimulateStudent}
-            style={{
-              padding: '0.45rem 0.85rem',
-              borderRadius: '6px',
-              border: '1px dashed #64748b',
-              background: '#fff',
-              cursor: 'pointer',
-              fontSize: '0.85rem',
-            }}
-          >
-            + Симулировать заявку нового участника
-          </button>
+          {import.meta.env.DEV && (
+            <button
+              type="button"
+              onClick={handleSimulateStudent}
+              className="edu-btn edu-btn-secondary"
+              style={{ borderStyle: 'dashed', fontSize: '0.82rem' }}
+            >
+              + Симулировать заявку (Debug)
+            </button>
+          )}
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
@@ -184,10 +180,10 @@ export function GovernancePanel({
               <div
                 key={user.pubKey}
                 style={{
-                  background: '#fff',
+                  background: 'var(--bg-subtle)',
                   padding: '1rem',
                   borderRadius: '8px',
-                  border: '1px solid #cbd5e1',
+                  border: '1px solid var(--border-light)',
                   display: 'flex',
                   justifyContent: 'space-between',
                   alignItems: 'center',

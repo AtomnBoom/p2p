@@ -1,0 +1,17 @@
+:root[data-theme='graphite'] {
+  --bg-app: #121212;
+  --bg-sidebar: #181818;
+  --bg-surface: #202020;
+  --bg-subtle: #2a2a2a;
+  --text-primary: #fafafa;
+  --text-secondary: #d4d4d4;
+  --text-muted: #8c8c8c;
+  --border-light: #2e2e2e;
+  --border-medium: #404040;
+  --accent-primary: #ffffff;
+  --accent-hover: #e5e5e5;
+  --accent-soft: rgba(255, 255, 255, 0.12);
+  --accent-contrast: #121212;
+  --shadow-card: 0 4px 18px rgba(0, 0, 0, 0.45);
+  --glow-effect: none;
+}

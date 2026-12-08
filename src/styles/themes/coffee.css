@@ -1,0 +1,17 @@
+:root[data-theme='coffee'] {
+  --bg-app: #17120e;
+  --bg-sidebar: #1f1813;
+  --bg-surface: #292019;
+  --bg-subtle: #352920;
+  --text-primary: #faf5ef;
+  --text-secondary: #e7d8c9;
+  --text-muted: #bfa893;
+  --border-light: #3d3026;
+  --border-medium: #524033;
+  --accent-primary: #d97706;
+  --accent-hover: #f59e0b;
+  --accent-soft: rgba(217, 119, 6, 0.18);
+  --accent-contrast: #ffffff;
+  --shadow-card: 0 6px 20px rgba(0, 0, 0, 0.4);
+  --glow-effect: none;
+}

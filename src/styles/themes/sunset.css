@@ -1,0 +1,17 @@
+:root[data-theme='sunset'] {
+  --bg-app: linear-gradient(135deg, #1f1124 0%, #3b172c 50%, #4c1d24 100%);
+  --bg-sidebar: rgba(28, 15, 33, 0.85);
+  --bg-surface: rgba(45, 22, 43, 0.82);
+  --bg-subtle: rgba(30, 14, 32, 0.65);
+  --text-primary: #fff1f2;
+  --text-secondary: #fecdd3;
+  --text-muted: #fda4af;
+  --border-light: rgba(251, 113, 133, 0.22);
+  --border-medium: rgba(251, 113, 133, 0.4);
+  --accent-primary: #fb7185;
+  --accent-hover: #f43f5e;
+  --accent-soft: rgba(251, 113, 133, 0.18);
+  --accent-contrast: #1f1124;
+  --shadow-card: 0 10px 28px rgba(0, 0, 0, 0.35);
+  --glow-effect: 0 0 14px rgba(251, 113, 133, 0.28);
+}

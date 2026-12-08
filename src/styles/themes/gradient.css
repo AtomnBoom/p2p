@@ -1,0 +1,17 @@
+:root[data-theme='gradient'] {
+  --bg-app: linear-gradient(135deg, #0f172a 0%, #1e1b4b 45%, #0f766e 100%);
+  --bg-sidebar: rgba(15, 23, 42, 0.78);
+  --bg-surface: rgba(30, 41, 59, 0.75);
+  --bg-subtle: rgba(15, 23, 42, 0.55);
+  --text-primary: #f8fafc;
+  --text-secondary: #e2e8f0;
+  --text-muted: #94a3b8;
+  --border-light: rgba(148, 163, 184, 0.2);
+  --border-medium: rgba(148, 163, 184, 0.35);
+  --accent-primary: #14b8a6;
+  --accent-hover: #2dd4bf;
+  --accent-soft: rgba(20, 184, 166, 0.18);
+  --accent-contrast: #042f2e;
+  --shadow-card: 0 10px 30px rgba(0, 0, 0, 0.3);
+  --glow-effect: none;
+}

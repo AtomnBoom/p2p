@@ -1,0 +1,17 @@
+:root[data-theme='ocean'] {
+  --bg-app: linear-gradient(160deg, #041322 0%, #08263a 60%, #0b3954 100%);
+  --bg-sidebar: rgba(5, 22, 38, 0.88);
+  --bg-surface: rgba(10, 38, 61, 0.82);
+  --bg-subtle: rgba(6, 28, 46, 0.7);
+  --text-primary: #f0f9ff;
+  --text-secondary: #bae6fd;
+  --text-muted: #7dd3fc;
+  --border-light: rgba(56, 189, 248, 0.2);
+  --border-medium: rgba(56, 189, 248, 0.38);
+  --accent-primary: #06b6d4;
+  --accent-hover: #22d3ee;
+  --accent-soft: rgba(6, 182, 212, 0.18);
+  --accent-contrast: #041322;
+  --shadow-card: 0 8px 24px rgba(0, 0, 0, 0.38);
+  --glow-effect: none;
+}

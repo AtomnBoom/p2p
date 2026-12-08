@@ -1,0 +1,17 @@
+:root[data-theme='dark'] {
+  --bg-app: #0b0f19;
+  --bg-sidebar: #111827;
+  --bg-surface: #161f32;
+  --bg-subtle: #1e293b;
+  --text-primary: #f8fafc;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+  --border-light: #1e293b;
+  --border-medium: #334155;
+  --accent-primary: #3b82f6;
+  --accent-hover: #60a5fa;
+  --accent-soft: rgba(59, 130, 246, 0.16);
+  --accent-contrast: #ffffff;
+  --shadow-card: 0 4px 16px rgba(0, 0, 0, 0.35);
+  --glow-effect: none;
+}

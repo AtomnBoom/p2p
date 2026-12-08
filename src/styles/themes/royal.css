@@ -1,0 +1,17 @@
+:root[data-theme='royal'] {
+  --bg-app: linear-gradient(145deg, #0d102b 0%, #171c47 55%, #1e1b4b 100%);
+  --bg-sidebar: rgba(13, 16, 43, 0.88);
+  --bg-surface: rgba(28, 33, 77, 0.84);
+  --bg-subtle: rgba(20, 24, 59, 0.72);
+  --text-primary: #f8fafc;
+  --text-secondary: #e0e7ff;
+  --text-muted: #a5b4fc;
+  --border-light: rgba(245, 158, 11, 0.22);
+  --border-medium: rgba(245, 158, 11, 0.4);
+  --accent-primary: #f59e0b;
+  --accent-hover: #fbbf24;
+  --accent-soft: rgba(245, 158, 11, 0.16);
+  --accent-contrast: #0d102b;
+  --shadow-card: 0 10px 26px rgba(0, 0, 0, 0.38);
+  --glow-effect: none;
+}

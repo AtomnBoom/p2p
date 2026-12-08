@@ -1,0 +1,17 @@
+:root[data-theme='neon'] {
+  --bg-app: #05050a;
+  --bg-sidebar: #0a0a14;
+  --bg-surface: #0f101d;
+  --bg-subtle: #16182b;
+  --text-primary: #f0f9ff;
+  --text-secondary: #bae6fd;
+  --text-muted: #7dd3fc;
+  --border-light: rgba(0, 240, 255, 0.22);
+  --border-medium: rgba(0, 240, 255, 0.45);
+  --accent-primary: #00f0ff;
+  --accent-hover: #38bdf8;
+  --accent-soft: rgba(0, 240, 255, 0.14);
+  --accent-contrast: #05050a;
+  --shadow-card: 0 0 20px rgba(0, 240, 255, 0.08);
+  --glow-effect: 0 0 14px rgba(0, 240, 255, 0.35);
+}

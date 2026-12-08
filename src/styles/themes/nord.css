@@ -1,0 +1,17 @@
+:root[data-theme='nord'] {
+  --bg-app: #2e3440;
+  --bg-sidebar: #272c36;
+  --bg-surface: #3b4252;
+  --bg-subtle: #434c5e;
+  --text-primary: #eceff4;
+  --text-secondary: #d8dee9;
+  --text-muted: #9aa5b8;
+  --border-light: #434c5e;
+  --border-medium: #4c566a;
+  --accent-primary: #88c0d0;
+  --accent-hover: #8fbcbb;
+  --accent-soft: rgba(136, 192, 208, 0.16);
+  --accent-contrast: #2e3440;
+  --shadow-card: 0 4px 16px rgba(0, 0, 0, 0.25);
+  --glow-effect: none;
+}

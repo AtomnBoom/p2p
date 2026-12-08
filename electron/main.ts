@@ -66,10 +66,11 @@ function buildSnapshot(store: LocalStateStore, govState: GovernanceState): Netwo
 
 function createWindow(): void {
   mainWindow = new BrowserWindow({
-    width: 1280,
-    height: 800,
-    minWidth: 960,
-    minHeight: 640,
+    width: 1320,
+    height: 840,
+    minWidth: 980,
+    minHeight: 660,
+    autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -187,6 +188,9 @@ ipcMain.handle(
 ipcMain.handle(
   'debug:simulate-user',
   async (_event, profile: UserProfileData): Promise<NetworkSnapshot> => {
+    if (app.isPackaged) {
+      throw new Error('Отладочные функции отключены в релизной сборке');
+    }
     const { store, p2p } = ensureCore();
     const govState = store.simulateIncomingUser(profile);
     p2p.broadcastState();
@@ -204,6 +208,7 @@ ipcMain.handle(
 );
 
 ipcMain.handle('debug:spawn-instance', async (): Promise<void> => {
+  if (app.isPackaged) return;
   const profileName = `p2p-edu-peer-${Date.now()}`;
   const appPath = app.getAppPath();
   const child = spawn(process.execPath, [appPath, `--profile-dir=${profileName}`], {

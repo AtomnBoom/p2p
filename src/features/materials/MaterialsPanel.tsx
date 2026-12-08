@@ -146,19 +146,12 @@ export function MaterialsPanel({
 
       {/* Панель фильтра по предметам и кнопка создания */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
-        <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
           <button
             type="button"
             onClick={() => setSelectedSubjectId('ALL')}
-            style={{
-              padding: '0.4rem 0.85rem',
-              borderRadius: '999px',
-              border: '1px solid #cbd5e1',
-              background: selectedSubjectId === 'ALL' ? '#1e293b' : '#fff',
-              color: selectedSubjectId === 'ALL' ? '#fff' : '#1e293b',
-              cursor: 'pointer',
-              fontSize: '0.85rem',
-            }}
+            className={selectedSubjectId === 'ALL' ? 'edu-btn edu-btn-primary' : 'edu-btn edu-btn-secondary'}
+            style={{ borderRadius: '999px', padding: '0.4rem 0.95rem', fontSize: '0.84rem' }}
           >
             Все предметы
           </button>
@@ -167,15 +160,8 @@ export function MaterialsPanel({
               key={s.id}
               type="button"
               onClick={() => setSelectedSubjectId(s.id)}
-              style={{
-                padding: '0.4rem 0.85rem',
-                borderRadius: '999px',
-                border: '1px solid #cbd5e1',
-                background: selectedSubjectId === s.id ? '#1e293b' : '#fff',
-                color: selectedSubjectId === s.id ? '#fff' : '#1e293b',
-                cursor: 'pointer',
-                fontSize: '0.85rem',
-              }}
+              className={selectedSubjectId === s.id ? 'edu-btn edu-btn-primary' : 'edu-btn edu-btn-secondary'}
+              style={{ borderRadius: '999px', padding: '0.4rem 0.95rem', fontSize: '0.84rem' }}
             >
               {s.title}
             </button>
@@ -186,110 +172,112 @@ export function MaterialsPanel({
           <button
             type="button"
             onClick={() => setEditorState({ open: true, material: null })}
-            style={{
-              padding: '0.55rem 1rem',
-              borderRadius: '8px',
-              border: 'none',
-              background: '#2563eb',
-              color: '#fff',
-              fontWeight: 600,
-              cursor: 'pointer',
-            }}
+            className="edu-btn edu-btn-primary"
           >
             {isAdmin && !isOwner ? '+ Предложить пособие' : '+ Добавить пособие'}
           </button>
         )}
       </div>
 
-      {/* Список пособий */}
+      {/* Список пособий (Сетка карточек) */}
       {visibleMaterials.length === 0 ? (
-        <div style={{ padding: '2rem', background: '#f8fafc', borderRadius: '10px', border: '1px solid #e2e8f0', color: '#64748b' }}>
+        <div className="edu-card" style={{ padding: '2.5rem', textAlign: 'center', color: 'var(--text-muted)' }}>
           Учебных пособий в выбранном разделе пока нет.
         </div>
       ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(420px, 1fr))', gap: '1rem' }}>
           {visibleMaterials.map((mat) => {
             const subj = snapshot.subjects.find((s) => s.id === mat.subjectId);
             const matTest = (snapshot.tests ?? []).find((t) => t.materialId === mat.id) ?? null;
             return (
-              <div key={mat.id} style={{ background: '#f8fafc', padding: '1.15rem', borderRadius: '10px', border: '1px solid #e2e8f0' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '1rem', flexWrap: 'wrap' }}>
-                  <div>
-                    <span style={{ fontSize: '0.78rem', fontWeight: 700, color: '#2563eb' }}>{subj?.title}</span>
-                    <h3 style={{ margin: '0.25rem 0' }}>{mat.title}</h3>
-                    <div style={{ fontSize: '0.8rem', color: '#64748b' }}>
-                      Обновлено: {new Date(mat.updatedAt).toLocaleString('ru-RU')} • Доп. файлов: {mat.attachments.length}
-                      {matTest ? ` • Тест: ${matTest.questions.length} вопр.` : ''}
-                    </div>
+              <div key={mat.id} className="edu-card" style={{ padding: '1.25rem', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: '1rem' }}>
+                <div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', marginBottom: '0.4rem' }}>
+                    <span style={{ fontSize: '0.75rem', fontWeight: 700, padding: '2px 8px', borderRadius: '6px', background: 'var(--accent-soft)', color: 'var(--accent-primary)' }}>
+                      {subj?.title}
+                    </span>
+                    {canEditMaterial(mat) && (
+                      <div style={{ display: 'flex', gap: '0.35rem' }}>
+                        <button
+                          type="button"
+                          onClick={() => setTestEditor({ open: true, material: mat, test: matTest })}
+                          className="edu-btn edu-btn-secondary"
+                          style={{ padding: '0.28rem 0.6rem', fontSize: '0.76rem' }}
+                        >
+                          {matTest ? 'Тест' : '+ Тест'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditorState({ open: true, material: mat })}
+                          className="edu-btn edu-btn-secondary"
+                          style={{ padding: '0.28rem 0.6rem', fontSize: '0.76rem' }}
+                        >
+                          {isAdmin && !isOwner ? 'Правка' : 'Изменить'}
+                        </button>
+                      </div>
+                    )}
                   </div>
-                  <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
+
+                  <h3 style={{ margin: '0.3rem 0', fontSize: '1.1rem', color: 'var(--text-primary)' }}>{mat.title}</h3>
+                  <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+                    Обновлено: {new Date(mat.updatedAt).toLocaleDateString('ru-RU')} • Доп. файлов: {mat.attachments.length}
+                  </div>
+                </div>
+
+                <div>
+                  <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
                     {mat.bookPdf && (
                       <button
                         type="button"
                         onClick={() => setReadingBook({ pdf: mat.bookPdf!, title: mat.title })}
-                        style={{ padding: '0.45rem 0.85rem', borderRadius: '6px', border: 'none', background: '#0f172a', color: '#fff', cursor: 'pointer', fontWeight: 600 }}
+                        className="edu-btn edu-btn-primary"
+                        style={{ flex: 1 }}
                       >
-                        📖 Открыть пособие
+                        Открыть пособие
                       </button>
                     )}
                     {matTest && (
                       <button
                         type="button"
                         onClick={() => setRunningTest(matTest)}
-                        style={{ padding: '0.45rem 0.85rem', borderRadius: '6px', border: 'none', background: '#16a34a', color: '#fff', cursor: 'pointer', fontWeight: 600 }}
+                        className="edu-btn edu-btn-secondary"
+                        style={{ flex: 1 }}
                       >
-                        ✅ Пройти тест ({matTest.questions.length})
+                        Пройти тест ({matTest.questions.length})
                       </button>
                     )}
                     <button
                       type="button"
                       onClick={() => setOpenedMaterial(openedMaterial?.id === mat.id ? null : mat)}
-                      style={{ padding: '0.45rem 0.85rem', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#fff', cursor: 'pointer', fontWeight: 600 }}
+                      className="edu-btn edu-btn-secondary"
                     >
-                      {openedMaterial?.id === mat.id ? 'Свернуть' : 'Описание и файлы'}
+                      {openedMaterial?.id === mat.id ? 'Свернуть' : 'Инфо'}
                     </button>
-                    {canEditMaterial(mat) && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => setTestEditor({ open: true, material: mat, test: matTest })}
-                          style={{ padding: '0.45rem 0.85rem', borderRadius: '6px', border: '1px solid #86efac', background: '#f0fdf4', color: '#166534', cursor: 'pointer', fontWeight: 600 }}
-                        >
-                          {matTest ? 'Изменить тест' : '+ Добавить тест'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setEditorState({ open: true, material: mat })}
-                          style={{ padding: '0.45rem 0.85rem', borderRadius: '6px', border: '1px solid #93c5fd', background: '#eff6ff', color: '#1d4ed8', cursor: 'pointer' }}
-                        >
-                          {isAdmin && !isOwner ? 'Предложить правку' : 'Редактировать'}
-                        </button>
-                      </>
-                    )}
                   </div>
-                </div>
 
-                {openedMaterial?.id === mat.id && (
-                  <div style={{ marginTop: '1rem', paddingTop: '1rem', borderTop: '1px solid #cbd5e1' }}>
-                    <div style={{ whiteSpace: 'pre-wrap', lineHeight: 1.6, color: '#0f172a' }}>
-                      {mat.contentMarkdown}
-                    </div>
-                    {mat.attachments.length > 0 && (
-                      <div style={{ marginTop: '1rem', display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
-                        {mat.attachments.map((att) => (
-                          <button
-                            key={att.id}
-                            type="button"
-                            onClick={() => void window.electronAPI.openAttachment(att)}
-                            style={{ padding: '0.4rem 0.75rem', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#fff', cursor: 'pointer', fontSize: '0.85rem' }}
-                          >
-                            📎 Открыть: {att.fileName}
-                          </button>
-                        ))}
+                  {openedMaterial?.id === mat.id && (
+                    <div style={{ marginTop: '0.9rem', paddingTop: '0.9rem', borderTop: '1px solid var(--border-light)' }}>
+                      <div style={{ whiteSpace: 'pre-wrap', lineHeight: 1.55, fontSize: '0.88rem', color: 'var(--text-secondary)' }}>
+                        {mat.contentMarkdown}
                       </div>
-                    )}
-                  </div>
-                )}
+                      {mat.attachments.length > 0 && (
+                        <div style={{ marginTop: '0.75rem', display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
+                          {mat.attachments.map((att) => (
+                            <button
+                              key={att.id}
+                              type="button"
+                              onClick={() => void window.electronAPI.openAttachment(att)}
+                              className="edu-btn edu-btn-secondary"
+                              style={{ padding: '0.35rem 0.65rem', fontSize: '0.8rem' }}
+                            >
+                              {att.fileName}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
               </div>
             );
           })}

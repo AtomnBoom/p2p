@@ -1,0 +1,17 @@
+:root[data-theme='emerald'] {
+  --bg-app: #0c1713;
+  --bg-sidebar: #11211b;
+  --bg-surface: #162b23;
+  --bg-subtle: #1d362c;
+  --text-primary: #ecfdf5;
+  --text-secondary: #a7f3d0;
+  --text-muted: #6ee7b7;
+  --border-light: rgba(52, 211, 153, 0.18);
+  --border-medium: rgba(52, 211, 153, 0.35);
+  --accent-primary: #10b981;
+  --accent-hover: #34d399;
+  --accent-soft: rgba(16, 185, 129, 0.16);
+  --accent-contrast: #022c22;
+  --shadow-card: 0 6px 20px rgba(0, 0, 0, 0.35);
+  --glow-effect: none;
+}

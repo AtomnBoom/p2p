@@ -1,0 +1,35 @@
+:root[data-theme='modern'] {
+  --bg-app: radial-gradient(circle at 12% 18%, #e0e7ff 0%, transparent 45%),
+            radial-gradient(circle at 88% 12%, #cffafe 0%, transparent 42%),
+            radial-gradient(circle at 75% 88%, #fae8ff 0%, transparent 48%),
+            #f4f6fb;
+  --bg-sidebar: rgba(255, 255, 255, 0.68);
+  --bg-surface: rgba(255, 255, 255, 0.78);
+  --bg-subtle: rgba(241, 245, 255, 0.72);
+  --text-primary: #0f172a;
+  --text-secondary: #334155;
+  --text-muted: #64748b;
+  --border-light: rgba(99, 102, 241, 0.16);
+  --border-medium: rgba(99, 102, 241, 0.34);
+  --accent-primary: #4f46e5;
+  --accent-hover: #4338ca;
+  --accent-soft: rgba(79, 70, 229, 0.12);
+  --accent-contrast: #ffffff;
+  --shadow-card: 0 10px 30px -6px rgba(79, 70, 229, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --glow-effect: 0 4px 16px rgba(79, 70, 229, 0.28);
+}
+
+:root[data-theme='modern'] .edu-btn-primary {
+  background: linear-gradient(135deg, #4f46e5 0%, #7c3aed 55%, #0284c7 100%);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+}
+
+:root[data-theme='modern'] .edu-btn-primary:hover:not(:disabled) {
+  background: linear-gradient(135deg, #4338ca 0%, #6d28d9 55%, #0369a1 100%);
+  box-shadow: 0 6px 22px rgba(79, 70, 229, 0.42);
+}
+
+:root[data-theme='modern'] .edu-card:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 16px 36px -8px rgba(79, 70, 229, 0.18), inset 0 1px 0 #ffffff;
+}

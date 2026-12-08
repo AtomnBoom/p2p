@@ -30,40 +30,34 @@ export function NetworkMonitorPanel({
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
-      <section style={{ background: '#f8fafc', padding: '1.25rem', borderRadius: '10px', border: '1px solid #e2e8f0' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+      <section className="edu-card" style={{ padding: '1.35rem' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem', flexWrap: 'wrap' }}>
           <div>
             <h3 style={{ margin: 0 }}>Статус децентрализованного узла (P2P Mesh)</h3>
-            <p style={{ margin: '0.4rem 0', fontSize: '0.9rem', color: '#475569' }}>
+            <p style={{ margin: '0.4rem 0', fontSize: '0.9rem', color: 'var(--text-secondary)' }}>
               Ваш TCP-порт узла: <strong>{p2p.listenPort}</strong> • Локальные IP:{' '}
               <code>{p2p.localAddresses.join(', ')}</code>
             </p>
-            <p style={{ margin: 0, fontSize: '0.85rem', color: '#64748b' }}>
+            <p style={{ margin: 0, fontSize: '0.84rem', color: 'var(--text-muted)' }}>
               Последняя P2P-синхронизация:{' '}
               {p2p.lastSyncAt ? new Date(p2p.lastSyncAt).toLocaleTimeString('ru-RU') : 'Ожидание пиров'}
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={() => void window.electronAPI.spawnSecondInstance()}
-            style={{
-              padding: '0.6rem 1rem',
-              borderRadius: '8px',
-              border: 'none',
-              background: '#0f172a',
-              color: '#fff',
-              fontWeight: 600,
-              cursor: 'pointer',
-            }}
-          >
-            + Запустить 2-е окно (Новый узел)
-          </button>
+          {import.meta.env.DEV && (
+            <button
+              type="button"
+              onClick={() => void window.electronAPI.spawnSecondInstance()}
+              className="edu-btn edu-btn-dark"
+            >
+              + Запустить 2-е окно (Debug)
+            </button>
+          )}
         </div>
       </section>
 
-      <section style={{ background: '#f8fafc', padding: '1.25rem', borderRadius: '10px', border: '1px solid #e2e8f0' }}>
+      <section className="edu-card" style={{ padding: '1.35rem' }}>
         <h3 style={{ marginTop: 0 }}>Прямое подключение к пиру по IP:Port (через интернет)</h3>
         <form onSubmit={handleConnect} style={{ display: 'flex', gap: '0.5rem' }}>
           <input
@@ -99,7 +93,7 @@ export function NetworkMonitorPanel({
         </form>
       </section>
 
-      <section style={{ background: '#f8fafc', padding: '1.25rem', borderRadius: '10px', border: '1px solid #e2e8f0' }}>
+      <section className="edu-card" style={{ padding: '1.35rem' }}>
         <h3 style={{ marginTop: 0 }}>Активные соединения с узлами ({p2p.peers.length})</h3>
         {p2p.peers.length === 0 ? (
           <p style={{ color: '#64748b', margin: 0 }}>
@@ -111,7 +105,7 @@ export function NetworkMonitorPanel({
               <div
                 key={peer.pubKey}
                 style={{
-                  background: '#fff',
+                  background: 'var(--bg-subtle)',
                   padding: '0.85rem 1rem',
                   borderRadius: '8px',
                   border: '1px solid #cbd5e1',

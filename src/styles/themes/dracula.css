@@ -1,0 +1,17 @@
+:root[data-theme='dracula'] {
+  --bg-app: #191a21;
+  --bg-sidebar: #21222c;
+  --bg-surface: #282a36;
+  --bg-subtle: #343746;
+  --text-primary: #f8f8f2;
+  --text-secondary: #e2e2dc;
+  --text-muted: #a4b0d4;
+  --border-light: #383a4a;
+  --border-medium: #44475a;
+  --accent-primary: #bd93f9;
+  --accent-hover: #ff79c6;
+  --accent-soft: rgba(189, 147, 249, 0.18);
+  --accent-contrast: #191a21;
+  --shadow-card: 0 6px 22px rgba(0, 0, 0, 0.38);
+  --glow-effect: none;
+}
