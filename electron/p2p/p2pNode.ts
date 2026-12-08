@@ -1,17 +1,23 @@
 import net from 'net';
 import dgram from 'dgram';
 import os from 'os';
+import crypto from 'crypto';
 import { PeerInfo, P2PStatus } from '../../shared/types/ipc';
 import { LocalStateStore } from '../storage/localStateStore';
 
 const DISCOVERY_PORT = 41234;
 const MULTICAST_ADDR = '239.255.42.99';
+const STUN_SERVERS = [
+  { host: 'https://google.com', port: 19302 },
+  { host: 'https://cloudflare.com', port: 3478 },
+];
 
 interface WireMessage {
-  type: 'HELLO' | 'SYNC_STATE' | 'PEER_LIST';
+  type: 'HELLO' | 'SYNC_STATE' | 'PEER_EXCHANGE';
   networkId: string;
   senderPubKey: string;
   listenPort: number;
+  publicEndpoint?: string | null;
   payload?: unknown;
 }
 
@@ -21,8 +27,10 @@ export class P2PNode {
   private tcpServer: net.Server | null = null;
   private udpSocket: dgram.Socket | null = null;
   private listenPort = 0;
+  private publicEndpoint: string | null = null;
   private lastSyncAt: number | null = null;
   private readonly connections = new Map<string, { socket: net.Socket; info: PeerInfo }>();
+  private readonly knownEndpoints = new Set<string>();
   private broadcastTimer: NodeJS.Timeout | null = null;
 
   constructor(store: LocalStateStore, onStateUpdated: () => void) {
@@ -42,6 +50,8 @@ export class P2PNode {
       if (addr && typeof addr === 'object') {
         this.listenPort = addr.port;
         this.startUdpDiscovery();
+        this.discoverPublicEndpointViaStun();
+        this.connectToBootstrapPeers();
       }
     });
   }
@@ -60,13 +70,51 @@ export class P2PNode {
     return result.length > 0 ? result : ['127.0.0.1'];
   }
 
+  private discoverPublicEndpointViaStun(): void {
+    const stunClient = dgram.createSocket('udp4');
+    const txId = crypto.randomBytes(12);
+    const packet = Buffer.alloc(20);
+    packet.writeUInt16BE(0x0001, 0);
+    packet.writeUInt16BE(0x0000, 2);
+    packet.writeUInt32BE(0x2112a442, 4);
+    txId.copy(packet, 8);
+
+    stunClient.on('message', (msg) => {
+      if (msg.length >= 32 && msg.readUInt16BE(0) === 0x0101) {
+        const xorPort = msg.readUInt16BE(26) ^ 0x2112;
+        const xorIp = msg.readUInt32BE(28) ^ 0x2112a442;
+        const ip = [
+          (xorIp >>> 24) & 0xff,
+          (xorIp >>> 16) & 0xff,
+          (xorIp >>> 8) & 0xff,
+          xorIp & 0xff,
+        ].join('.');
+        this.publicEndpoint = `${ip}:${xorPort}`;
+        this.knownEndpoints.add(`${ip}:${this.listenPort}`);
+      }
+      stunClient.close();
+    });
+
+    stunClient.on('error', () => stunClient.close());
+    const target = STUN_SERVERS[0];
+    if (target) {
+      stunClient.send(packet, 0, packet.length, target.port, target.host);
+    }
+  }
+
+  private connectToBootstrapPeers(): void {
+    for (const ep of this.store.getBootstrapEndpoints()) {
+      const [host, portStr] = ep.split(':');
+      const port = Number(portStr);
+      if (host && port) {
+        this.connectToPeer(host, port);
+      }
+    }
+  }
   private startUdpDiscovery(): void {
     const socket = dgram.createSocket({ type: 'udp4', reuseAddr: true });
     this.udpSocket = socket;
-
-    socket.on('error', () => {
-      // Игнорируем сетевые ошибки UDP при отсутствии сети
-    });
+    socket.on('error', () => {});
 
     socket.on('message', (msg, rinfo) => {
       try {
@@ -85,17 +133,13 @@ export class P2PNode {
         if (!this.connections.has(parsed.pubKey) && this.store.getLocalPubKey() < parsed.pubKey) {
           this.connectToPeer(rinfo.address, parsed.tcpPort);
         }
-      } catch {
-        // Некорректный пакет
-      }
+      } catch {}
     });
 
     socket.bind(DISCOVERY_PORT, () => {
       try {
         socket.addMembership(MULTICAST_ADDR);
-      } catch {
-        // Если нет активного сетевого интерфейса, работаем локально
-      }
+      } catch {}
       this.sendBeacon();
       this.broadcastTimer = setInterval(() => this.sendBeacon(), 3000);
     });
@@ -118,16 +162,16 @@ export class P2PNode {
     this.udpSocket.send(beacon, 0, beacon.length, DISCOVERY_PORT, MULTICAST_ADDR);
     this.udpSocket.send(beacon, 0, beacon.length, DISCOVERY_PORT, '127.0.0.1');
   }
+
   public connectToPeer(host: string, port: number): void {
-    if (!port || port === this.listenPort && (host === '127.0.0.1' || host === 'localhost')) {
+    if (!port || (port === this.listenPort && (host === '127.0.0.1' || host === 'localhost'))) {
       return;
     }
+    this.knownEndpoints.add(`${host}:${port}`);
     const socket = net.createConnection({ host, port }, () => {
       this.setupSocket(socket, 'OUTBOUND');
     });
-    socket.on('error', () => {
-      // Пир недоступен
-    });
+    socket.on('error', () => {});
   }
 
   private setupSocket(socket: net.Socket, direction: 'INBOUND' | 'OUTBOUND'): void {
@@ -135,9 +179,7 @@ export class P2PNode {
     let remotePubKey: string | null = null;
 
     const sendMsg = (msg: WireMessage): void => {
-      if (!socket.destroyed) {
-        socket.write(`${JSON.stringify(msg)}\n`);
-      }
+      if (!socket.destroyed) socket.write(`${JSON.stringify(msg)}\n`);
     };
 
     const localData = this.store.exportSyncPayload();
@@ -147,6 +189,7 @@ export class P2PNode {
         networkId: localData.networkId,
         senderPubKey: this.store.getLocalPubKey(),
         listenPort: this.listenPort,
+        publicEndpoint: this.publicEndpoint,
       });
     }
 
@@ -168,6 +211,9 @@ export class P2PNode {
           if (msg.type === 'HELLO') {
             remotePubKey = msg.senderPubKey;
             const remoteAddr = socket.remoteAddress?.replace('::ffff:', '') ?? '127.0.0.1';
+            this.knownEndpoints.add(`${remoteAddr}:${msg.listenPort}`);
+            if (msg.publicEndpoint) this.knownEndpoints.add(msg.publicEndpoint);
+
             this.connections.set(remotePubKey, {
               socket,
               info: {
@@ -187,7 +233,21 @@ export class P2PNode {
               listenPort: this.listenPort,
               payload: currentLocal,
             });
+            sendMsg({
+              type: 'PEER_EXCHANGE',
+              networkId: currentLocal.networkId,
+              senderPubKey: this.store.getLocalPubKey(),
+              listenPort: this.listenPort,
+              payload: Array.from(this.knownEndpoints),
+            });
             this.onStateUpdated();
+          } else if (msg.type === 'PEER_EXCHANGE' && Array.isArray(msg.payload)) {
+            for (const ep of msg.payload as string[]) {
+              if (!this.knownEndpoints.has(ep)) {
+                const [h, p] = ep.split(':');
+                if (h && Number(p)) this.connectToPeer(h, Number(p));
+              }
+            }
           } else if (msg.type === 'SYNC_STATE' && msg.payload) {
             const existing = remotePubKey ? this.connections.get(remotePubKey) : undefined;
             if (existing) existing.info.lastSeenAt = Date.now();
@@ -201,9 +261,7 @@ export class P2PNode {
               this.onStateUpdated();
             }
           }
-        } catch {
-          // Ошибка разбора сообщения
-        }
+        } catch {}
       }
     });
 
@@ -213,7 +271,6 @@ export class P2PNode {
         this.onStateUpdated();
       }
     };
-
     socket.on('close', cleanup);
     socket.on('error', cleanup);
   }
@@ -242,17 +299,25 @@ export class P2PNode {
     return {
       listenPort: this.listenPort,
       localAddresses: this.getLocalIPv4Addresses(),
+      publicEndpoint: this.publicEndpoint,
       peers: Array.from(this.connections.values()).map((c) => c.info),
       lastSyncAt: this.lastSyncAt,
     };
   }
 
+  public getShareableEndpoints(): string[] {
+    const endpoints = this.getLocalIPv4Addresses().map((ip) => `${ip}:${this.listenPort}`);
+    if (this.publicEndpoint) {
+      const pubIp = this.publicEndpoint.split(':')[0];
+      if (pubIp) endpoints.unshift(`${pubIp}:${this.listenPort}`);
+    }
+    return Array.from(new Set([...endpoints, ...this.knownEndpoints]));
+  }
+
   public stop(): void {
     if (this.broadcastTimer) clearInterval(this.broadcastTimer);
     this.udpSocket?.close();
-    for (const conn of this.connections.values()) {
-      conn.socket.destroy();
-    }
+    for (const conn of this.connections.values()) conn.socket.destroy();
     this.connections.clear();
     this.tcpServer?.close();
   }

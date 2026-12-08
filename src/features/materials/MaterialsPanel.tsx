@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { StudyMaterial } from '@shared/types/content';
+import { AttachmentMeta, StudyMaterial } from '@shared/types/content';
 import { NetworkSnapshot } from '@shared/types/ipc';
 import { MaterialEditorModal } from './MaterialEditorModal';
+import { PdfBookReader } from './PdfBookReader';
 
 interface MaterialsPanelProps {
   snapshot: NetworkSnapshot;
@@ -14,6 +15,7 @@ export function MaterialsPanel({
 }: MaterialsPanelProps): React.ReactElement {
   const [selectedSubjectId, setSelectedSubjectId] = useState<string>('ALL');
   const [openedMaterial, setOpenedMaterial] = useState<StudyMaterial | null>(null);
+  const [readingBook, setReadingBook] = useState<{ pdf: AttachmentMeta; title: string } | null>(null);
   const [editorState, setEditorState] = useState<{
     open: boolean;
     material: StudyMaterial | null;
@@ -173,12 +175,21 @@ export function MaterialsPanel({
                     </div>
                   </div>
                   <div style={{ display: 'flex', gap: '0.5rem' }}>
+                    {mat.bookPdf && (
+                      <button
+                        type="button"
+                        onClick={() => setReadingBook({ pdf: mat.bookPdf!, title: mat.title })}
+                        style={{ padding: '0.45rem 0.85rem', borderRadius: '6px', border: 'none', background: '#0f172a', color: '#fff', cursor: 'pointer', fontWeight: 600 }}
+                      >
+                        📖 Открыть пособие
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => setOpenedMaterial(openedMaterial?.id === mat.id ? null : mat)}
                       style={{ padding: '0.45rem 0.85rem', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#fff', cursor: 'pointer', fontWeight: 600 }}
                     >
-                      {openedMaterial?.id === mat.id ? 'Свернуть' : 'Читать'}
+                      {openedMaterial?.id === mat.id ? 'Свернуть' : 'Аннотация'}
                     </button>
                     {canEditMaterial(mat) && (
                       <button
@@ -226,6 +237,14 @@ export function MaterialsPanel({
           isAdminProposalMode={isAdmin && !isOwner}
           onClose={() => setEditorState({ open: false, material: null })}
           onSaved={onUpdate}
+        />
+      )}
+
+      {readingBook && (
+        <PdfBookReader
+          bookPdf={readingBook.pdf}
+          title={readingBook.title}
+          onClose={() => setReadingBook(null)}
         />
       )}
     </div>

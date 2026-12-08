@@ -19,6 +19,7 @@ export interface StudyMaterial {
   subjectId: string;
   title: string;
   contentMarkdown: string;
+  bookPdf: AttachmentMeta | null;
   attachments: AttachmentMeta[];
   authorPubKey: string;
   lastModifiedByPubKey: string;
@@ -34,6 +35,7 @@ export interface MaterialProposal {
   proposedByAdminPubKey: string;
   proposedTitle: string;
   proposedContentMarkdown: string;
+  proposedBookPdf: AttachmentMeta | null;
   proposedAttachments: AttachmentMeta[];
   status: ProposalStatus;
   reviewedByOwnerPubKey: string | null;

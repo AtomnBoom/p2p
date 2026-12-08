@@ -24,10 +24,18 @@ export function MaterialEditorModal({
   const [contentMarkdown, setContentMarkdown] = useState(
     existingMaterial?.contentMarkdown ?? ''
   );
+  const [bookPdf, setBookPdf] = useState<AttachmentMeta | null>(
+    existingMaterial?.bookPdf ?? null
+  );
   const [attachments, setAttachments] = useState<AttachmentMeta[]>(
     existingMaterial?.attachments ?? []
   );
   const [error, setError] = useState<string | null>(null);
+
+  const handlePickBook = async (): Promise<void> => {
+    const picked = await window.electronAPI.pickPdfBook();
+    if (picked) setBookPdf(picked);
+  };
 
   const handleAttach = async (): Promise<void> => {
     const added = await window.electronAPI.pickAndAttachFiles();
@@ -46,6 +54,7 @@ export function MaterialEditorModal({
         subjectId,
         title,
         contentMarkdown,
+        bookPdf,
         attachments,
       });
       onSaved(updated);
@@ -99,9 +108,16 @@ export function MaterialEditorModal({
           required
         />
 
-        <div>
-          <button type="button" onClick={() => void handleAttach()} style={{ padding: '0.45rem 0.85rem', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#f8fafc', cursor: 'pointer' }}>
-            + Прикрепить файлы (PDF, фото, документы)
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+            <button type="button" onClick={() => void handlePickBook()} style={{ padding: '0.45rem 0.85rem', borderRadius: '6px', border: '1px solid #2563eb', background: '#eff6ff', color: '#1d4ed8', fontWeight: 600, cursor: 'pointer' }}>
+              📖 {bookPdf ? 'Заменить PDF-файл пособия' : 'Загрузить PDF-файл пособия'}
+            </button>
+            {bookPdf && <span style={{ fontSize: '0.85rem', color: '#166534', fontWeight: 600 }}>✓ {bookPdf.fileName}</span>}
+          </div>
+
+          <button type="button" onClick={() => void handleAttach()} style={{ alignSelf: 'flex-start', padding: '0.45rem 0.85rem', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#f8fafc', cursor: 'pointer' }}>
+            + Прикрепить доп. материалы
           </button>
           {attachments.length > 0 && (
             <div style={{ marginTop: '0.5rem', display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>

@@ -47,7 +47,7 @@ function buildSnapshot(store: LocalStateStore, govState: GovernanceState): Netwo
   return {
     networkId: govState.networkId,
     networkName: govState.networkName,
-    inviteCode: store.getInviteCode(),
+    inviteCode: store.getInviteCode(p2p.getShareableEndpoints()),
     localUser,
     localRole: localUser ? localUser.role : 'PENDING',
     ownersCount: govState.owners.length,
@@ -102,6 +102,10 @@ ipcMain.handle(
   async (_event, inviteCode: string, profile: UserProfileData): Promise<NetworkSnapshot> => {
     const { store, p2p } = ensureCore();
     const govState = store.joinNetworkByInvite(inviteCode, profile);
+    for (const ep of store.getBootstrapEndpoints()) {
+      const [h, p] = ep.split(':');
+      if (h && Number(p)) p2p.connectToPeer(h, Number(p));
+    }
     p2p.broadcastState();
     return buildSnapshot(store, govState);
   }
@@ -209,12 +213,48 @@ ipcMain.handle('debug:spawn-instance', async (): Promise<void> => {
   child.unref();
 });
 
+ipcMain.handle('materials:pick-pdf-book', async (): Promise<AttachmentMeta | null> => {
+  const { store } = ensureCore();
+  const options: Electron.OpenDialogOptions = {
+    title: 'Выберите PDF-файл электронной книги',
+    filters: [
+      { name: 'PDF книги (*.pdf)', extensions: ['pdf'] },
+      { name: 'Все файлы (*.*)', extensions: ['*'] },
+    ],
+    properties: ['openFile'],
+  };
+  const result = mainWindow
+    ? await dialog.showOpenDialog(mainWindow, options)
+    : await dialog.showOpenDialog(options);
+  const filePath = result.filePaths[0];
+  if (result.canceled || !filePath) return null;
+  return store.storeAttachmentFile(filePath);
+});
+
+ipcMain.handle(
+  'materials:read-base64',
+  async (_event, attachment: AttachmentMeta): Promise<string | null> => {
+    const { store } = ensureCore();
+    return store.exportAttachmentBase64(attachment);
+  }
+);
+
 ipcMain.handle('materials:pick-files', async (): Promise<AttachmentMeta[]> => {
   const { store } = ensureCore();
-  const result = await dialog.showOpenDialog({
-    title: 'Выберите файлы для прикрепления к пособию',
+  const options: Electron.OpenDialogOptions = {
+    title: 'Выберите доп. материалы (примеры задач, фото, Word, PDF, TXT)',
+    filters: [
+      {
+        name: 'Учебные материалы (PDF, Word, Фото, TXT)',
+        extensions: ['pdf', 'doc', 'docx', 'txt', 'rtf', 'png', 'jpg', 'jpeg', 'webp', 'xlsx', 'zip'],
+      },
+      { name: 'Все файлы (*.*)', extensions: ['*'] },
+    ],
     properties: ['openFile', 'multiSelections'],
-  });
+  };
+  const result = mainWindow
+    ? await dialog.showOpenDialog(mainWindow, options)
+    : await dialog.showOpenDialog(options);
   if (result.canceled) return [];
   return result.filePaths.map((fp) => store.storeAttachmentFile(fp));
 });
@@ -237,6 +277,7 @@ ipcMain.handle(
       subjectId: string;
       title: string;
       contentMarkdown: string;
+      bookPdf: AttachmentMeta | null;
       attachments: AttachmentMeta[];
     }
   ): Promise<NetworkSnapshot> => {

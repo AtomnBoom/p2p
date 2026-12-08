@@ -30,7 +30,10 @@ const api: ElectronAPI = {
   connectToPeer: (host: string, port: number) =>
     ipcRenderer.invoke('p2p:connect-peer', host, port),
   spawnSecondInstance: () => ipcRenderer.invoke('debug:spawn-instance'),
+  pickPdfBook: () => ipcRenderer.invoke('materials:pick-pdf-book'),
   pickAndAttachFiles: () => ipcRenderer.invoke('materials:pick-files'),
+  readAttachmentBase64: (attachment: AttachmentMeta) =>
+    ipcRenderer.invoke('materials:read-base64', attachment),
   openAttachment: (attachment: AttachmentMeta) =>
     ipcRenderer.invoke('materials:open-attachment', attachment),
   saveMaterialOrProposal: (payload) =>

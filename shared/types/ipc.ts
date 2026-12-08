@@ -20,6 +20,7 @@ export interface PeerInfo {
 export interface P2PStatus {
   listenPort: number;
   localAddresses: string[];
+  publicEndpoint: string | null;
   peers: PeerInfo[];
   lastSyncAt: number | null;
 }
@@ -67,14 +68,17 @@ export interface ElectronAPI {
   connectToPeer: (host: string, port: number) => Promise<NetworkSnapshot>;
   spawnSecondInstance: () => Promise<void>;
 
-  // Учебные пособия и премодерация (Этап 4)
+  // Учебные пособия, PDF-книга и премодерация (Этап 4)
+  pickPdfBook: () => Promise<AttachmentMeta | null>;
   pickAndAttachFiles: () => Promise<AttachmentMeta[]>;
+  readAttachmentBase64: (attachment: AttachmentMeta) => Promise<string | null>;
   openAttachment: (attachment: AttachmentMeta) => Promise<void>;
   saveMaterialOrProposal: (payload: {
     materialId: string | null;
     subjectId: string;
     title: string;
     contentMarkdown: string;
+    bookPdf: AttachmentMeta | null;
     attachments: AttachmentMeta[];
   }) => Promise<NetworkSnapshot>;
   reviewMaterialProposal: (

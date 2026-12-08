@@ -18,6 +18,7 @@ interface PersistedStorage {
   keyPair: KeyPair;
   networkId: string | null;
   networkName: string | null;
+  bootstrapEndpoints: string[];
   users: UserAccount[];
   subjects: Subject[];
   materials: StudyMaterial[];
@@ -49,6 +50,7 @@ export class LocalStateStore {
         keyPair: parsed.keyPair ?? generateKeyPair(),
         networkId: parsed.networkId ?? null,
         networkName: parsed.networkName ?? null,
+        bootstrapEndpoints: parsed.bootstrapEndpoints ?? [],
         users: parsed.users ?? [],
         subjects: parsed.subjects ?? [],
         materials: parsed.materials ?? [],
@@ -62,6 +64,7 @@ export class LocalStateStore {
       keyPair: generateKeyPair(),
       networkId: null,
       networkName: null,
+      bootstrapEndpoints: [],
       users: [],
       subjects: [],
       materials: [],
@@ -117,6 +120,10 @@ export class LocalStateStore {
     return this.attachmentsDir;
   }
 
+  public getBootstrapEndpoints(): string[] {
+    return this.data.bootstrapEndpoints ?? [];
+  }
+
   public createNewNetwork(networkName: string, ownerProfile: UserProfileData): GovernanceState {
     const networkId = crypto.randomUUID();
     const pubKey = this.data.keyPair.publicKeyHex;
@@ -170,14 +177,18 @@ export class LocalStateStore {
       this.data.governanceEvents
     );
   }
-  public getInviteCode(): string {
+  public getInviteCode(activeEndpoints: string[] = []): string {
     if (!this.data.networkId || !this.data.networkName) {
       throw new Error('Сеть не создана');
     }
+    const mergedEndpoints = Array.from(
+      new Set([...activeEndpoints, ...(this.data.bootstrapEndpoints ?? [])])
+    );
     const payload = JSON.stringify({
       networkId: this.data.networkId,
       networkName: this.data.networkName,
       genesisPubKey: this.data.keyPair.publicKeyHex,
+      endpoints: mergedEndpoints,
     });
     return Buffer.from(payload, 'utf-8').toString('base64');
   }
@@ -187,7 +198,9 @@ export class LocalStateStore {
       networkId: string;
       networkName: string;
       genesisPubKey: string;
+      endpoints?: string[];
     };
+    this.data.bootstrapEndpoints = decoded.endpoints ?? [];
 
     const pubKey = this.data.keyPair.publicKeyHex;
     const now = Date.now();
@@ -425,6 +438,7 @@ export class LocalStateStore {
     subjectId: string;
     title: string;
     contentMarkdown: string;
+    bookPdf: AttachmentMeta | null;
     attachments: AttachmentMeta[];
   }): GovernanceState {
     const state = this.getGovernanceState();
@@ -454,6 +468,7 @@ export class LocalStateStore {
         proposedByAdminPubKey: myPubKey,
         proposedTitle: payload.title.trim(),
         proposedContentMarkdown: payload.contentMarkdown,
+        proposedBookPdf: payload.bookPdf,
         proposedAttachments: payload.attachments,
         status: 'PENDING',
         reviewedByOwnerPubKey: null,
@@ -476,6 +491,7 @@ export class LocalStateStore {
       if (!existing) throw new Error('Редактируемое пособие не найдено');
       existing.title = payload.title.trim();
       existing.contentMarkdown = payload.contentMarkdown;
+      existing.bookPdf = payload.bookPdf;
       existing.attachments = payload.attachments;
       existing.lastModifiedByPubKey = myPubKey;
       existing.updatedAt = now;
@@ -486,6 +502,7 @@ export class LocalStateStore {
         subjectId: payload.subjectId,
         title: payload.title.trim(),
         contentMarkdown: payload.contentMarkdown,
+        bookPdf: payload.bookPdf,
         attachments: payload.attachments,
         authorPubKey: myPubKey,
         lastModifiedByPubKey: myPubKey,
@@ -523,6 +540,7 @@ export class LocalStateStore {
         if (existing) {
           existing.title = proposal.proposedTitle;
           existing.contentMarkdown = proposal.proposedContentMarkdown;
+          existing.bookPdf = proposal.proposedBookPdf ?? null;
           existing.attachments = proposal.proposedAttachments;
           existing.lastModifiedByPubKey = proposal.proposedByAdminPubKey;
           existing.updatedAt = now;
@@ -533,6 +551,7 @@ export class LocalStateStore {
           subjectId: proposal.subjectId,
           title: proposal.proposedTitle,
           contentMarkdown: proposal.proposedContentMarkdown,
+          bookPdf: proposal.proposedBookPdf ?? null,
           attachments: proposal.proposedAttachments,
           authorPubKey: proposal.proposedByAdminPubKey,
           lastModifiedByPubKey: proposal.proposedByAdminPubKey,
@@ -603,8 +622,10 @@ export class LocalStateStore {
     if (!this.data.networkId) return null;
     const attachmentBlobs: Record<string, string> = {};
     const allAttachments = [
-      ...this.data.materials.flatMap((m) => m.attachments),
-      ...this.data.proposals.flatMap((p) => p.proposedAttachments),
+      ...this.data.materials.flatMap((m) => (m.bookPdf ? [m.bookPdf, ...m.attachments] : m.attachments)),
+      ...this.data.proposals.flatMap((p) =>
+        p.proposedBookPdf ? [p.proposedBookPdf, ...p.proposedAttachments] : p.proposedAttachments
+      ),
     ];
     for (const att of allAttachments) {
       const b64 = this.exportAttachmentBase64(att);
