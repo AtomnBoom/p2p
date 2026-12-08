@@ -22,7 +22,9 @@ function buildSnapshot(store: LocalStateStore, govState: GovernanceState): Netwo
     ownersCount: govState.owners.length,
     maxOwners: MAX_OWNERS,
     users: Object.values(govState.users),
+    subjects: store.getSubjects(),
     events: govState.appliedEvents,
+    auditLogs: store.getAuditLogs(),
   };
 }
 
@@ -77,6 +79,70 @@ ipcMain.handle('network:get-snapshot', async (): Promise<NetworkSnapshot | null>
   if (!stateStore.isNetworkInitialized()) return null;
   return buildSnapshot(stateStore, stateStore.getGovernanceState());
 });
+
+ipcMain.handle(
+  'users:verify-update',
+  async (_event, targetPubKey: string, updatedProfile: UserProfileData): Promise<NetworkSnapshot> => {
+    if (!stateStore) stateStore = new LocalStateStore();
+    return buildSnapshot(stateStore, stateStore.verifyAndUpdateUser(targetPubKey, updatedProfile));
+  }
+);
+
+ipcMain.handle(
+  'governance:set-admin',
+  async (_event, targetUserPubKey: string, action: 'GRANT' | 'REVOKE'): Promise<NetworkSnapshot> => {
+    if (!stateStore) stateStore = new LocalStateStore();
+    return buildSnapshot(stateStore, stateStore.setAdminStatus(targetUserPubKey, action));
+  }
+);
+
+ipcMain.handle(
+  'governance:grant-co-owner',
+  async (_event, targetAdminPubKey: string): Promise<NetworkSnapshot> => {
+    if (!stateStore) stateStore = new LocalStateStore();
+    return buildSnapshot(stateStore, stateStore.grantCoOwner(targetAdminPubKey));
+  }
+);
+
+ipcMain.handle(
+  'governance:transfer-ownership',
+  async (_event, targetAdminPubKey: string): Promise<NetworkSnapshot> => {
+    if (!stateStore) stateStore = new LocalStateStore();
+    return buildSnapshot(stateStore, stateStore.transferOwnership(targetAdminPubKey));
+  }
+);
+
+ipcMain.handle(
+  'subjects:create',
+  async (_event, title: string, description: string): Promise<NetworkSnapshot> => {
+    if (!stateStore) stateStore = new LocalStateStore();
+    return buildSnapshot(stateStore, stateStore.createSubject(title, description));
+  }
+);
+
+ipcMain.handle(
+  'governance:assign-teacher',
+  async (
+    _event,
+    targetUserPubKey: string,
+    subjectId: string,
+    action: 'ASSIGN' | 'REMOVE'
+  ): Promise<NetworkSnapshot> => {
+    if (!stateStore) stateStore = new LocalStateStore();
+    return buildSnapshot(
+      stateStore,
+      stateStore.assignTeacherSubject(targetUserPubKey, subjectId, action)
+    );
+  }
+);
+
+ipcMain.handle(
+  'debug:simulate-user',
+  async (_event, profile: UserProfileData): Promise<NetworkSnapshot> => {
+    if (!stateStore) stateStore = new LocalStateStore();
+    return buildSnapshot(stateStore, stateStore.simulateIncomingUser(profile));
+  }
+);
 
 app.whenReady().then(() => {
   createWindow();

@@ -1,10 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { NetworkSnapshot, SystemStatus } from '@shared/types/ipc';
 import { OnboardingScreen } from '@/features/onboarding/OnboardingScreen';
+import { GovernancePanel } from '@/features/governance/GovernancePanel';
+import { AuditLogPanel } from '@/features/audit/AuditLogPanel';
 
 export function App(): React.ReactElement {
   const [status, setStatus] = useState<SystemStatus | null>(null);
   const [snapshot, setSnapshot] = useState<NetworkSnapshot | null>(null);
+  const [activeTab, setActiveTab] = useState<'governance' | 'audit'>('governance');
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
@@ -32,8 +35,15 @@ export function App(): React.ReactElement {
     );
   }
 
+  const auditLogs = snapshot.auditLogs ?? [];
+  const safeSnapshot: NetworkSnapshot = {
+    ...snapshot,
+    subjects: snapshot.subjects ?? [],
+    auditLogs,
+  };
+
   const handleCopyInvite = (): void => {
-    void navigator.clipboard.writeText(snapshot.inviteCode);
+    void navigator.clipboard.writeText(safeSnapshot.inviteCode);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
@@ -51,9 +61,9 @@ export function App(): React.ReactElement {
         }}
       >
         <div>
-          <h1 style={{ margin: 0, fontSize: '1.4rem' }}>{snapshot.networkName}</h1>
+          <h1 style={{ margin: 0, fontSize: '1.4rem' }}>{safeSnapshot.networkName}</h1>
           <span style={{ fontSize: '0.85rem', color: '#64748b' }}>
-            ID сети: {snapshot.networkId}
+            ID сети: {safeSnapshot.networkId}
           </span>
         </div>
         <div style={{ textAlign: 'right' }}>
@@ -68,47 +78,71 @@ export function App(): React.ReactElement {
               fontSize: '0.85rem',
             }}
           >
-            Роль: {snapshot.localRole}
+            Роль: {safeSnapshot.localRole}
           </span>
           <div style={{ fontSize: '0.85rem', color: '#475569', marginTop: '0.25rem' }}>
-            {snapshot.localUser?.profile.fullName}
+            {safeSnapshot.localUser?.profile.fullName}
           </div>
         </div>
       </header>
 
-      <section
-        style={{
-          background: '#f8fafc',
-          padding: '1.25rem',
-          borderRadius: '10px',
-          border: '1px solid #e2e8f0',
-          marginBottom: '1.5rem',
-        }}
-      >
-        <h3 style={{ marginTop: 0 }}>Криптографический паспорт узла (Этап 1)</h3>
-        <p style={{ margin: '0.5rem 0' }}>
-          <strong>Владельцев в сети:</strong> {snapshot.ownersCount} из {snapshot.maxOwners} (лимит)
-        </p>
-        <p style={{ margin: '0.5rem 0' }}>
-          <strong>Подписанных событий управления:</strong> {snapshot.events.length}
-        </p>
-        <div style={{ marginTop: '1rem' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem' }}>
+        <div style={{ display: 'flex', gap: '0.5rem' }}>
           <button
             type="button"
-            onClick={handleCopyInvite}
+            onClick={() => setActiveTab('governance')}
             style={{
-              padding: '0.5rem 1rem',
-              borderRadius: '6px',
-              border: '1px solid #cbd5e1',
-              background: '#ffffff',
+              padding: '0.55rem 1rem',
+              borderRadius: '8px',
+              border: 'none',
               cursor: 'pointer',
               fontWeight: 600,
+              background: activeTab === 'governance' ? '#1e293b' : '#e2e8f0',
+              color: activeTab === 'governance' ? '#fff' : '#1e293b',
             }}
           >
-            {copied ? 'Код приглашения скопирован!' : 'Скопировать код приглашения в сеть'}
+            Участники, роли и предметы
           </button>
+          {(safeSnapshot.localRole === 'OWNER' || safeSnapshot.localRole === 'ADMIN') && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('audit')}
+              style={{
+                padding: '0.55rem 1rem',
+                borderRadius: '8px',
+                border: 'none',
+                cursor: 'pointer',
+                fontWeight: 600,
+                background: activeTab === 'audit' ? '#1e293b' : '#e2e8f0',
+                color: activeTab === 'audit' ? '#fff' : '#1e293b',
+              }}
+            >
+              Журнал аудита ({auditLogs.length})
+            </button>
+          )}
         </div>
-      </section>
+
+        <button
+          type="button"
+          onClick={handleCopyInvite}
+          style={{
+            padding: '0.5rem 1rem',
+            borderRadius: '6px',
+            border: '1px solid #cbd5e1',
+            background: '#ffffff',
+            cursor: 'pointer',
+            fontWeight: 600,
+          }}
+        >
+          {copied ? 'Код скопирован!' : 'Код приглашения в сеть'}
+        </button>
+      </div>
+
+      {activeTab === 'governance' ? (
+        <GovernancePanel snapshot={safeSnapshot} onUpdate={setSnapshot} />
+      ) : (
+        <AuditLogPanel logs={auditLogs} />
+      )}
     </main>
   );
 }
