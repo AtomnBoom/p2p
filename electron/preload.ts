@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
+import { AttachmentMeta } from '../shared/types/content';
 import { ElectronAPI } from '../shared/types/ipc';
 import { UserProfileData } from '../shared/types/user';
 
@@ -26,6 +27,16 @@ const api: ElectronAPI = {
   ) => ipcRenderer.invoke('governance:assign-teacher', targetUserPubKey, subjectId, action),
   simulateIncomingUser: (profile: UserProfileData) =>
     ipcRenderer.invoke('debug:simulate-user', profile),
+  connectToPeer: (host: string, port: number) =>
+    ipcRenderer.invoke('p2p:connect-peer', host, port),
+  spawnSecondInstance: () => ipcRenderer.invoke('debug:spawn-instance'),
+  pickAndAttachFiles: () => ipcRenderer.invoke('materials:pick-files'),
+  openAttachment: (attachment: AttachmentMeta) =>
+    ipcRenderer.invoke('materials:open-attachment', attachment),
+  saveMaterialOrProposal: (payload) =>
+    ipcRenderer.invoke('materials:save-or-propose', payload),
+  reviewMaterialProposal: (proposalId, decision, comment) =>
+    ipcRenderer.invoke('materials:review-proposal', proposalId, decision, comment),
 };
 
 contextBridge.exposeInMainWorld('electronAPI', api);

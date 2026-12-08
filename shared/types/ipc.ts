@@ -1,7 +1,28 @@
 import { AuditLogEntry } from './audit';
-import { Subject } from './content';
+import {
+  AttachmentMeta,
+  MaterialProposal,
+  StudyMaterial,
+  Subject,
+} from './content';
 import { GovernanceEvent, SystemRole } from './governance';
 import { UserAccount, UserProfileData } from './user';
+
+export interface PeerInfo {
+  pubKey: string;
+  address: string;
+  port: number;
+  connectedAt: number;
+  lastSeenAt: number;
+  direction: 'INBOUND' | 'OUTBOUND';
+}
+
+export interface P2PStatus {
+  listenPort: number;
+  localAddresses: string[];
+  peers: PeerInfo[];
+  lastSyncAt: number | null;
+}
 
 export interface SystemStatus {
   appVersion: string;
@@ -20,8 +41,11 @@ export interface NetworkSnapshot {
   maxOwners: number;
   users: UserAccount[];
   subjects: Subject[];
+  materials: StudyMaterial[];
+  proposals: MaterialProposal[];
   events: GovernanceEvent[];
   auditLogs: AuditLogEntry[];
+  p2pStatus: P2PStatus;
 }
 
 export interface ElectronAPI {
@@ -29,23 +53,35 @@ export interface ElectronAPI {
   createNetwork: (networkName: string, profile: UserProfileData) => Promise<NetworkSnapshot>;
   joinNetwork: (inviteCode: string, profile: UserProfileData) => Promise<NetworkSnapshot>;
   getNetworkSnapshot: () => Promise<NetworkSnapshot | null>;
-
-  // Управление анкетами и ролями (Этап 2)
   verifyAndUpdateUser: (targetPubKey: string, updatedProfile: UserProfileData) => Promise<NetworkSnapshot>;
   setAdminStatus: (targetUserPubKey: string, action: 'GRANT' | 'REVOKE') => Promise<NetworkSnapshot>;
   grantCoOwner: (targetAdminPubKey: string) => Promise<NetworkSnapshot>;
   transferOwnership: (targetAdminPubKey: string) => Promise<NetworkSnapshot>;
-
-  // Предметы и преподаватели (Этап 2)
   createSubject: (title: string, description: string) => Promise<NetworkSnapshot>;
   assignTeacherSubject: (
     targetUserPubKey: string,
     subjectId: string,
     action: 'ASSIGN' | 'REMOVE'
   ) => Promise<NetworkSnapshot>;
-
-  // Демо-генератор нового участника для отладки без P2P
   simulateIncomingUser: (profile: UserProfileData) => Promise<NetworkSnapshot>;
+  connectToPeer: (host: string, port: number) => Promise<NetworkSnapshot>;
+  spawnSecondInstance: () => Promise<void>;
+
+  // Учебные пособия и премодерация (Этап 4)
+  pickAndAttachFiles: () => Promise<AttachmentMeta[]>;
+  openAttachment: (attachment: AttachmentMeta) => Promise<void>;
+  saveMaterialOrProposal: (payload: {
+    materialId: string | null;
+    subjectId: string;
+    title: string;
+    contentMarkdown: string;
+    attachments: AttachmentMeta[];
+  }) => Promise<NetworkSnapshot>;
+  reviewMaterialProposal: (
+    proposalId: string,
+    decision: 'APPROVED' | 'REJECTED',
+    comment?: string
+  ) => Promise<NetworkSnapshot>;
 }
 
 declare global {

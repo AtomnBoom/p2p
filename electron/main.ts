@@ -1,15 +1,46 @@
-import { app, BrowserWindow, ipcMain } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import { spawn } from 'child_process';
 import path from 'path';
+import { AttachmentMeta } from '../shared/types/content';
 import { NetworkSnapshot, SystemStatus } from '../shared/types/ipc';
 import { UserProfileData } from '../shared/types/user';
 import { MAX_OWNERS } from '../shared/types/governance';
 import { LocalStateStore } from './storage/localStateStore';
 import { GovernanceState } from './core/governanceEngine';
+import { P2PNode } from './p2p/p2pNode';
+
+const customProfileArg = process.argv.find((arg) => arg.startsWith('--profile-dir='));
+if (customProfileArg) {
+  const dirName = customProfileArg.split('=')[1];
+  if (dirName) {
+    app.setPath('userData', path.join(app.getPath('appData'), dirName));
+  }
+}
 
 let mainWindow: BrowserWindow | null = null;
 let stateStore: LocalStateStore | null = null;
+let p2pNode: P2PNode | null = null;
+
+function ensureCore(): { store: LocalStateStore; p2p: P2PNode } {
+  if (!stateStore) {
+    stateStore = new LocalStateStore();
+  }
+  if (!p2pNode) {
+    p2pNode = new P2PNode(stateStore, () => {
+      if (mainWindow && !mainWindow.isDestroyed() && stateStore?.isNetworkInitialized()) {
+        mainWindow.webContents.send(
+          'network:updated',
+          buildSnapshot(stateStore, stateStore.getGovernanceState())
+        );
+      }
+    });
+    p2pNode.start();
+  }
+  return { store: stateStore, p2p: p2pNode };
+}
 
 function buildSnapshot(store: LocalStateStore, govState: GovernanceState): NetworkSnapshot {
+  const { p2p } = ensureCore();
   const localPubKey = store.getLocalPubKey();
   const localUser = govState.users[localPubKey] ?? null;
 
@@ -23,8 +54,11 @@ function buildSnapshot(store: LocalStateStore, govState: GovernanceState): Netwo
     maxOwners: MAX_OWNERS,
     users: Object.values(govState.users),
     subjects: store.getSubjects(),
+    materials: store.getMaterials(),
+    proposals: store.getProposals(),
     events: govState.appliedEvents,
     auditLogs: store.getAuditLogs(),
+    p2pStatus: p2p.getStatus(),
   };
 }
 
@@ -43,80 +77,89 @@ function createWindow(): void {
 
   mainWindow.loadURL('http://127.0.0.1:5173');
 }
-
 ipcMain.handle('system:get-status', async (): Promise<SystemStatus> => {
-  if (!stateStore) {
-    stateStore = new LocalStateStore();
-  }
+  const { store, p2p } = ensureCore();
   return {
     appVersion: app.getVersion(),
-    isInitialized: stateStore.isNetworkInitialized(),
-    localPubKey: stateStore.getLocalPubKey(),
-    connectedPeersCount: 0,
+    isInitialized: store.isNetworkInitialized(),
+    localPubKey: store.getLocalPubKey(),
+    connectedPeersCount: p2p.getStatus().peers.length,
   };
 });
 
 ipcMain.handle(
   'network:create',
   async (_event, networkName: string, profile: UserProfileData): Promise<NetworkSnapshot> => {
-    if (!stateStore) stateStore = new LocalStateStore();
-    const govState = stateStore.createNewNetwork(networkName, profile);
-    return buildSnapshot(stateStore, govState);
+    const { store, p2p } = ensureCore();
+    const govState = store.createNewNetwork(networkName, profile);
+    p2p.broadcastState();
+    return buildSnapshot(store, govState);
   }
 );
 
 ipcMain.handle(
   'network:join',
   async (_event, inviteCode: string, profile: UserProfileData): Promise<NetworkSnapshot> => {
-    if (!stateStore) stateStore = new LocalStateStore();
-    const govState = stateStore.joinNetworkByInvite(inviteCode, profile);
-    return buildSnapshot(stateStore, govState);
+    const { store, p2p } = ensureCore();
+    const govState = store.joinNetworkByInvite(inviteCode, profile);
+    p2p.broadcastState();
+    return buildSnapshot(store, govState);
   }
 );
 
 ipcMain.handle('network:get-snapshot', async (): Promise<NetworkSnapshot | null> => {
-  if (!stateStore) stateStore = new LocalStateStore();
-  if (!stateStore.isNetworkInitialized()) return null;
-  return buildSnapshot(stateStore, stateStore.getGovernanceState());
+  const { store } = ensureCore();
+  if (!store.isNetworkInitialized()) return null;
+  return buildSnapshot(store, store.getGovernanceState());
 });
 
 ipcMain.handle(
   'users:verify-update',
   async (_event, targetPubKey: string, updatedProfile: UserProfileData): Promise<NetworkSnapshot> => {
-    if (!stateStore) stateStore = new LocalStateStore();
-    return buildSnapshot(stateStore, stateStore.verifyAndUpdateUser(targetPubKey, updatedProfile));
+    const { store, p2p } = ensureCore();
+    const govState = store.verifyAndUpdateUser(targetPubKey, updatedProfile);
+    p2p.broadcastState();
+    return buildSnapshot(store, govState);
   }
 );
 
 ipcMain.handle(
   'governance:set-admin',
   async (_event, targetUserPubKey: string, action: 'GRANT' | 'REVOKE'): Promise<NetworkSnapshot> => {
-    if (!stateStore) stateStore = new LocalStateStore();
-    return buildSnapshot(stateStore, stateStore.setAdminStatus(targetUserPubKey, action));
+    const { store, p2p } = ensureCore();
+    const govState = store.setAdminStatus(targetUserPubKey, action);
+    p2p.broadcastState();
+    return buildSnapshot(store, govState);
   }
 );
 
 ipcMain.handle(
   'governance:grant-co-owner',
   async (_event, targetAdminPubKey: string): Promise<NetworkSnapshot> => {
-    if (!stateStore) stateStore = new LocalStateStore();
-    return buildSnapshot(stateStore, stateStore.grantCoOwner(targetAdminPubKey));
+    const { store, p2p } = ensureCore();
+    const govState = store.grantCoOwner(targetAdminPubKey);
+    p2p.broadcastState();
+    return buildSnapshot(store, govState);
   }
 );
 
 ipcMain.handle(
   'governance:transfer-ownership',
   async (_event, targetAdminPubKey: string): Promise<NetworkSnapshot> => {
-    if (!stateStore) stateStore = new LocalStateStore();
-    return buildSnapshot(stateStore, stateStore.transferOwnership(targetAdminPubKey));
+    const { store, p2p } = ensureCore();
+    const govState = store.transferOwnership(targetAdminPubKey);
+    p2p.broadcastState();
+    return buildSnapshot(store, govState);
   }
 );
 
 ipcMain.handle(
   'subjects:create',
   async (_event, title: string, description: string): Promise<NetworkSnapshot> => {
-    if (!stateStore) stateStore = new LocalStateStore();
-    return buildSnapshot(stateStore, stateStore.createSubject(title, description));
+    const { store, p2p } = ensureCore();
+    const govState = store.createSubject(title, description);
+    p2p.broadcastState();
+    return buildSnapshot(store, govState);
   }
 );
 
@@ -128,33 +171,104 @@ ipcMain.handle(
     subjectId: string,
     action: 'ASSIGN' | 'REMOVE'
   ): Promise<NetworkSnapshot> => {
-    if (!stateStore) stateStore = new LocalStateStore();
-    return buildSnapshot(
-      stateStore,
-      stateStore.assignTeacherSubject(targetUserPubKey, subjectId, action)
-    );
+    const { store, p2p } = ensureCore();
+    const govState = store.assignTeacherSubject(targetUserPubKey, subjectId, action);
+    p2p.broadcastState();
+    return buildSnapshot(store, govState);
   }
 );
 
 ipcMain.handle(
   'debug:simulate-user',
   async (_event, profile: UserProfileData): Promise<NetworkSnapshot> => {
-    if (!stateStore) stateStore = new LocalStateStore();
-    return buildSnapshot(stateStore, stateStore.simulateIncomingUser(profile));
+    const { store, p2p } = ensureCore();
+    const govState = store.simulateIncomingUser(profile);
+    p2p.broadcastState();
+    return buildSnapshot(store, govState);
+  }
+);
+
+ipcMain.handle(
+  'p2p:connect-peer',
+  async (_event, host: string, port: number): Promise<NetworkSnapshot> => {
+    const { store, p2p } = ensureCore();
+    p2p.connectToPeer(host, port);
+    return buildSnapshot(store, store.getGovernanceState());
+  }
+);
+
+ipcMain.handle('debug:spawn-instance', async (): Promise<void> => {
+  const profileName = `p2p-edu-peer-${Date.now()}`;
+  const appPath = app.getAppPath();
+  const child = spawn(process.execPath, [appPath, `--profile-dir=${profileName}`], {
+    cwd: appPath,
+    env: { ...process.env },
+    detached: true,
+    stdio: 'ignore',
+  });
+  child.unref();
+});
+
+ipcMain.handle('materials:pick-files', async (): Promise<AttachmentMeta[]> => {
+  const { store } = ensureCore();
+  const result = await dialog.showOpenDialog({
+    title: 'Выберите файлы для прикрепления к пособию',
+    properties: ['openFile', 'multiSelections'],
+  });
+  if (result.canceled) return [];
+  return result.filePaths.map((fp) => store.storeAttachmentFile(fp));
+});
+
+ipcMain.handle('materials:open-attachment', async (_event, attachment: AttachmentMeta): Promise<void> => {
+  const { store } = ensureCore();
+  const diskPath = store.getAttachmentDiskPath(attachment);
+  if (!diskPath) {
+    throw new Error('Файл ещё не синхронизирован с узлами сети');
+  }
+  await shell.openPath(diskPath);
+});
+
+ipcMain.handle(
+  'materials:save-or-propose',
+  async (
+    _event,
+    payload: {
+      materialId: string | null;
+      subjectId: string;
+      title: string;
+      contentMarkdown: string;
+      attachments: AttachmentMeta[];
+    }
+  ): Promise<NetworkSnapshot> => {
+    const { store, p2p } = ensureCore();
+    const govState = store.saveMaterialOrProposal(payload);
+    p2p.broadcastState();
+    return buildSnapshot(store, govState);
+  }
+);
+
+ipcMain.handle(
+  'materials:review-proposal',
+  async (
+    _event,
+    proposalId: string,
+    decision: 'APPROVED' | 'REJECTED',
+    comment?: string
+  ): Promise<NetworkSnapshot> => {
+    const { store, p2p } = ensureCore();
+    const govState = store.reviewMaterialProposal(proposalId, decision, comment);
+    p2p.broadcastState();
+    return buildSnapshot(store, govState);
   }
 );
 
 app.whenReady().then(() => {
+  ensureCore();
   createWindow();
-
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createWindow();
-    }
-  });
 });
 
 app.on('window-all-closed', () => {
+  p2pNode?.stop();
   if (process.platform !== 'darwin') {
     app.quit();
   }
