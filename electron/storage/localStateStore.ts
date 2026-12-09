@@ -12,15 +12,20 @@ import {
   TestProposal,
   TestQuestion,
 } from '../../shared/types/content';
-import { GovernanceEvent, MAX_OWNERS } from '../../shared/types/governance';
+import { GovernanceEvent, MAX_OWNERS, SystemRole } from '../../shared/types/governance';
 import { UserAccount, UserProfileData } from '../../shared/types/user';
-import { generateKeyPair, KeyPair, sha256Hex, signData } from '../crypto/keys';
+import { generateKeyPair, generateNetworkSecret, KeyPair, sha256Hex, signData } from '../crypto/keys';
 import { computeGovernanceState, GovernanceState } from '../core/governanceEngine';
 
-interface PersistedStorage {
-  keyPair: KeyPair;
-  networkId: string | null;
-  networkName: string | null;
+export interface TestResultSummary {
+  bestScore: number;
+  total: number;
+}
+
+export interface SavedNetworkSlot {
+  networkId: string;
+  networkName: string;
+  networkSecret: string | null;
   bootstrapEndpoints: string[];
   users: UserAccount[];
   subjects: Subject[];
@@ -28,8 +33,27 @@ interface PersistedStorage {
   proposals: MaterialProposal[];
   tests: MaterialTest[];
   testProposals: TestProposal[];
+  testResults: Record<string, TestResultSummary>;
   governanceEvents: GovernanceEvent[];
   auditLogs: AuditLogEntry[];
+}
+
+interface PersistedStorage {
+  keyPair: KeyPair;
+  networkId: string | null;
+  networkName: string | null;
+  networkSecret: string | null;
+  bootstrapEndpoints: string[];
+  users: UserAccount[];
+  subjects: Subject[];
+  materials: StudyMaterial[];
+  proposals: MaterialProposal[];
+  tests: MaterialTest[];
+  testProposals: TestProposal[];
+  testResults: Record<string, TestResultSummary>;
+  governanceEvents: GovernanceEvent[];
+  auditLogs: AuditLogEntry[];
+  extraNetworks?: SavedNetworkSlot[];
 }
 
 export class LocalStateStore {
@@ -55,6 +79,7 @@ export class LocalStateStore {
         keyPair: parsed.keyPair ?? generateKeyPair(),
         networkId: parsed.networkId ?? null,
         networkName: parsed.networkName ?? null,
+        networkSecret: parsed.networkSecret ?? null,
         bootstrapEndpoints: parsed.bootstrapEndpoints ?? [],
         users: parsed.users ?? [],
         subjects: parsed.subjects ?? [],
@@ -62,8 +87,10 @@ export class LocalStateStore {
         proposals: parsed.proposals ?? [],
         tests: parsed.tests ?? [],
         testProposals: parsed.testProposals ?? [],
+        testResults: parsed.testResults ?? {},
         governanceEvents: parsed.governanceEvents ?? [],
         auditLogs: parsed.auditLogs ?? [],
+        extraNetworks: parsed.extraNetworks ?? [],
       };
     }
 
@@ -71,6 +98,7 @@ export class LocalStateStore {
       keyPair: generateKeyPair(),
       networkId: null,
       networkName: null,
+      networkSecret: null,
       bootstrapEndpoints: [],
       users: [],
       subjects: [],
@@ -78,9 +106,12 @@ export class LocalStateStore {
       proposals: [],
       tests: [],
       testProposals: [],
+      testResults: {},
       governanceEvents: [],
       auditLogs: [],
+      extraNetworks: [],
     };
+
     this.saveToDisk(initial);
     return initial;
   }
@@ -129,6 +160,10 @@ export class LocalStateStore {
     return this.data.testProposals;
   }
 
+  public getTestResults(): Record<string, TestResultSummary> {
+    return this.data.testResults ?? {};
+  }
+
   public getAuditLogs(): AuditLogEntry[] {
     return this.data.auditLogs;
   }
@@ -139,6 +174,10 @@ export class LocalStateStore {
 
   public getBootstrapEndpoints(): string[] {
     return this.data.bootstrapEndpoints ?? [];
+  }
+
+  public getNetworkSecret(): string | null {
+    return this.data.networkSecret ?? null;
   }
 
   public createNewNetwork(networkName: string, ownerProfile: UserProfileData): GovernanceState {
@@ -173,8 +212,14 @@ export class LocalStateStore {
 
     this.data.networkId = networkId;
     this.data.networkName = networkName;
+    this.data.networkSecret = generateNetworkSecret();
     this.data.users = [ownerAccount];
     this.data.subjects = [];
+    this.data.materials = [];
+    this.data.proposals = [];
+    this.data.tests = [];
+    this.data.testProposals = [];
+    this.data.testResults = {};
     this.data.governanceEvents = [genesisEvent];
     this.data.auditLogs = [];
     this.appendAuditLog('NETWORK_CREATED', networkId, `Создана сеть «${networkName}»`);
@@ -194,6 +239,7 @@ export class LocalStateStore {
       this.data.governanceEvents
     );
   }
+
   public getInviteCode(activeEndpoints: string[] = []): string {
     if (!this.data.networkId || !this.data.networkName) {
       throw new Error('Сеть не создана');
@@ -204,6 +250,7 @@ export class LocalStateStore {
     const payload = JSON.stringify({
       networkId: this.data.networkId,
       networkName: this.data.networkName,
+      networkSecret: this.data.networkSecret,
       genesisPubKey: this.data.keyPair.publicKeyHex,
       endpoints: mergedEndpoints,
     });
@@ -214,11 +261,12 @@ export class LocalStateStore {
     const decoded = JSON.parse(Buffer.from(inviteCode.trim(), 'base64').toString('utf-8')) as {
       networkId: string;
       networkName: string;
+      networkSecret?: string | null;
       genesisPubKey: string;
       endpoints?: string[];
     };
+    this.data.networkSecret = decoded.networkSecret ?? null;
     this.data.bootstrapEndpoints = decoded.endpoints ?? [];
-
     const pubKey = this.data.keyPair.publicKeyHex;
     const now = Date.now();
 
@@ -749,6 +797,13 @@ export class LocalStateStore {
     const test = this.data.tests.find((t) => t.id === testId);
     const me = state.users[this.getLocalPubKey()];
     if (test && me) {
+      const results = this.data.testResults ?? {};
+      const prev = results[test.id];
+      if (!prev || score >= prev.bestScore) {
+        results[test.id] = { bestScore: score, total };
+      }
+      this.data.testResults = results;
+
       this.appendAuditLog(
         'TEST_COMPLETED',
         test.id,
@@ -759,6 +814,71 @@ export class LocalStateStore {
     return state;
   }
 
+  public getAllReferencedAttachments(): AttachmentMeta[] {
+    const testImages = [
+      ...this.data.tests.flatMap((t) =>
+        t.questions.map((q) => q.image).filter((img): img is AttachmentMeta => Boolean(img))
+      ),
+      ...this.data.testProposals.flatMap((tp) =>
+        tp.proposedQuestions.map((q) => q.image).filter((img): img is AttachmentMeta => Boolean(img))
+      ),
+    ];
+    return [
+      ...this.data.materials.flatMap((m) => (m.bookPdf ? [m.bookPdf, ...m.attachments] : m.attachments)),
+      ...this.data.proposals.flatMap((p) =>
+        p.proposedBookPdf ? [p.proposedBookPdf, ...p.proposedAttachments] : p.proposedAttachments
+      ),
+      ...testImages,
+    ];
+  }
+
+  public getMissingAttachments(): AttachmentMeta[] {
+    const seen = new Set<string>();
+    const missing: AttachmentMeta[] = [];
+    for (const att of this.getAllReferencedAttachments()) {
+      if (seen.has(att.sha256Hash)) continue;
+      seen.add(att.sha256Hash);
+      if (!this.getAttachmentDiskPath(att)) {
+        missing.push(att);
+      }
+    }
+    return missing;
+  }
+
+  public findAttachmentByHash(sha256Hash: string): AttachmentMeta | null {
+    return this.getAllReferencedAttachments().find((a) => a.sha256Hash === sha256Hash) ?? null;
+  }
+
+  public exportKeyBackup(): string {
+    return Buffer.from(
+      JSON.stringify({
+        keyPair: this.data.keyPair,
+        networkId: this.data.networkId,
+        networkName: this.data.networkName,
+        networkSecret: this.data.networkSecret,
+      }),
+      'utf-8'
+    ).toString('base64');
+  }
+
+  public importKeyBackup(backupBase64: string): GovernanceState {
+    const parsed = JSON.parse(Buffer.from(backupBase64.trim(), 'base64').toString('utf-8')) as {
+      keyPair?: KeyPair;
+      networkId?: string | null;
+      networkName?: string | null;
+      networkSecret?: string | null;
+    };
+    if (!parsed.keyPair?.publicKeyHex || !parsed.keyPair?.privateKeyHex) {
+      throw new Error('Некорректный формат резервного ключа');
+    }
+    this.data.keyPair = parsed.keyPair;
+    if (parsed.networkId) this.data.networkId = parsed.networkId;
+    if (parsed.networkName) this.data.networkName = parsed.networkName;
+    if (parsed.networkSecret) this.data.networkSecret = parsed.networkSecret;
+    this.saveToDisk(this.data);
+    return this.getGovernanceState();
+  }
+
   public exportSyncPayload(): {
     networkId: string;
     users: UserAccount[];
@@ -767,30 +887,10 @@ export class LocalStateStore {
     proposals: MaterialProposal[];
     tests: MaterialTest[];
     testProposals: TestProposal[];
-    attachmentBlobs: Record<string, string>;
     governanceEvents: GovernanceEvent[];
     auditLogs: AuditLogEntry[];
   } | null {
     if (!this.data.networkId) return null;
-    const attachmentBlobs: Record<string, string> = {};
-    const testImages = [
-      ...this.data.tests.flatMap((t) => t.questions.map((q) => q.image).filter((img): img is AttachmentMeta => Boolean(img))),
-      ...this.data.testProposals.flatMap((tp) =>
-        tp.proposedQuestions.map((q) => q.image).filter((img): img is AttachmentMeta => Boolean(img))
-      ),
-    ];
-    const allAttachments = [
-      ...this.data.materials.flatMap((m) => (m.bookPdf ? [m.bookPdf, ...m.attachments] : m.attachments)),
-      ...this.data.proposals.flatMap((p) =>
-        p.proposedBookPdf ? [p.proposedBookPdf, ...p.proposedAttachments] : p.proposedAttachments
-      ),
-      ...testImages,
-    ];
-    for (const att of allAttachments) {
-      const b64 = this.exportAttachmentBase64(att);
-      if (b64) attachmentBlobs[att.sha256Hash] = b64;
-    }
-
     return {
       networkId: this.data.networkId,
       users: this.data.users,
@@ -799,7 +899,6 @@ export class LocalStateStore {
       proposals: this.data.proposals,
       tests: this.data.tests,
       testProposals: this.data.testProposals,
-      attachmentBlobs,
       governanceEvents: this.data.governanceEvents,
       auditLogs: this.data.auditLogs,
     };
@@ -931,5 +1030,125 @@ export class LocalStateStore {
     }
 
     return changed;
+  }
+    public getAllNetworksSummary(): {
+    networkId: string;
+    networkName: string;
+    usersCount: number;
+    materialsCount: number;
+    localRole: SystemRole;
+    isActive: boolean;
+  }[] {
+    const result: {
+      networkId: string;
+      networkName: string;
+      usersCount: number;
+      materialsCount: number;
+      localRole: SystemRole;
+      isActive: boolean;
+    }[] = [];
+
+    if (this.data.networkId && this.data.networkName) {
+      const gov = this.getGovernanceState();
+      const me = gov.users[this.getLocalPubKey()];
+      result.push({
+        networkId: this.data.networkId,
+        networkName: this.data.networkName,
+        usersCount: this.data.users.length,
+        materialsCount: this.data.materials.length,
+        localRole: me?.role ?? 'PENDING',
+        isActive: true,
+      });
+    }
+
+    for (const slot of this.data.extraNetworks ?? []) {
+      if (slot.networkId === this.data.networkId) continue;
+      const gov = computeGovernanceState(
+        slot.networkId,
+        slot.networkName,
+        slot.users,
+        slot.governanceEvents
+      );
+      const me = gov.users[this.getLocalPubKey()];
+      result.push({
+        networkId: slot.networkId,
+        networkName: slot.networkName,
+        usersCount: slot.users.length,
+        materialsCount: slot.materials.length,
+        localRole: me?.role ?? 'PENDING',
+        isActive: false,
+      });
+    }
+
+    return result;
+  }
+
+  private archiveCurrentNetworkSlot(): void {
+    if (!this.data.networkId || !this.data.networkName) return;
+    const extras = (this.data.extraNetworks ?? []).filter(
+      (n) => n.networkId !== this.data.networkId
+    );
+    extras.push({
+      networkId: this.data.networkId,
+      networkName: this.data.networkName,
+      networkSecret: this.data.networkSecret,
+      bootstrapEndpoints: this.data.bootstrapEndpoints,
+      users: this.data.users,
+      subjects: this.data.subjects,
+      materials: this.data.materials,
+      proposals: this.data.proposals,
+      tests: this.data.tests,
+      testProposals: this.data.testProposals,
+      testResults: this.data.testResults,
+      governanceEvents: this.data.governanceEvents,
+      auditLogs: this.data.auditLogs,
+    });
+    this.data.extraNetworks = extras;
+  }
+
+  public createAdditionalNetwork(networkName: string): GovernanceState {
+    const currentGov = this.assertIsOwner();
+    const myPubKey = this.getLocalPubKey();
+    const myProfile = currentGov.users[myPubKey]?.profile;
+    if (!myProfile) {
+      throw new Error('Профиль владельца не найден');
+    }
+
+    this.archiveCurrentNetworkSlot();
+    return this.createNewNetwork(networkName, myProfile);
+  }
+
+  public switchActiveNetwork(targetNetworkId: string): GovernanceState {
+    if (this.data.networkId === targetNetworkId) {
+      return this.getGovernanceState();
+    }
+    const targetSlot = (this.data.extraNetworks ?? []).find(
+      (n) => n.networkId === targetNetworkId
+    );
+    if (!targetSlot) {
+      throw new Error('Выбранная сеть не найдена');
+    }
+
+    this.archiveCurrentNetworkSlot();
+    this.data.extraNetworks = (this.data.extraNetworks ?? []).filter(
+      (n) => n.networkId !== targetNetworkId
+    );
+
+    this.data.networkId = targetSlot.networkId;
+    this.data.networkName = targetSlot.networkName;
+    this.data.networkSecret = targetSlot.networkSecret;
+    this.data.bootstrapEndpoints = targetSlot.bootstrapEndpoints;
+    this.data.users = targetSlot.users;
+    this.data.subjects = targetSlot.subjects;
+    this.data.materials = targetSlot.materials;
+    this.data.proposals = targetSlot.proposals;
+    this.data.tests = targetSlot.tests;
+    this.data.testProposals = targetSlot.testProposals;
+    this.data.testResults = targetSlot.testResults;
+    this.data.governanceEvents = targetSlot.governanceEvents;
+    this.data.auditLogs = targetSlot.auditLogs;
+
+    this.saveToDisk(this.data);
+    return this.getGovernanceState();
   }
 }

@@ -124,6 +124,7 @@ export function App(): React.ReactElement {
     proposals: snapshot.proposals ?? [],
     tests: snapshot.tests ?? [],
     testProposals: snapshot.testProposals ?? [],
+    testResults: snapshot.testResults ?? {},
     auditLogs,
   };
 
@@ -132,6 +133,41 @@ export function App(): React.ReactElement {
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
+
+  const handleExportKey = async (): Promise<void> => {
+    const backup = await window.electronAPI.exportKeyBackup();
+    await navigator.clipboard.writeText(backup);
+    alert('Резервная копия вашего личного крипто-ключа (Ed25519) скопирована в буфер обмена! Сохраните её в надёжном месте.');
+  };
+
+  const isAccountVerified = Boolean(safeSnapshot.localUser?.isVerified) && safeSnapshot.localRole !== 'PENDING';
+
+  if (!isAccountVerified) {
+    return (
+      <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '2rem 1rem', background: 'var(--bg-app)' }}>
+        <div className="edu-card" style={{ maxWidth: '520px', width: '100%', padding: '2.25rem', textAlign: 'center' }}>
+          <div style={{ width: '54px', height: '54px', borderRadius: '50%', background: 'var(--accent-soft)', color: 'var(--accent-primary)', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 1rem auto', fontSize: '1.4rem', fontWeight: 800 }}>
+            ⏳
+          </div>
+          <h2 style={{ margin: '0 0 0.5rem 0' }}>Ожидание подтверждения учётной записи</h2>
+          <p style={{ color: 'var(--text-secondary)', fontSize: '0.92rem', lineHeight: 1.55, margin: '0 0 1.25rem 0' }}>
+            Ваша заявка в сеть <strong>«{safeSnapshot.networkName}»</strong> отправлена. Доступ к учебным пособиям, тестам и списку участников откроется автоматически сразу после проверки анкеты Владельцем или Администратором.
+          </p>
+          <div style={{ background: 'var(--bg-subtle)', padding: '0.9rem', borderRadius: '10px', border: '1px solid var(--border-light)', fontSize: '0.84rem', textAlign: 'left', marginBottom: '1.25rem' }}>
+            <div><strong>ФИО:</strong> {safeSnapshot.localUser?.profile.fullName}</div>
+            <div><strong>Подразделение:</strong> {safeSnapshot.localUser?.profile.groupOrDepartment}</div>
+            <div><strong>Должность/звание:</strong> {safeSnapshot.localUser?.profile.rankOrPosition}</div>
+            <div style={{ marginTop: '0.4rem', color: 'var(--accent-primary)' }}>
+              <strong>Статус P2P-связи:</strong> {peersCount > 0 ? `Подключено узлов: ${peersCount}` : 'Поиск активных узлов сети...'}
+            </div>
+          </div>
+          <button type="button" onClick={() => void handleExportKey()} className="edu-btn edu-btn-secondary" style={{ width: '100%' }}>
+            Сохранить резервный ключ профиля (Ed25519)
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const headerMeta = TAB_TITLES[activeTab];
 
@@ -187,6 +223,9 @@ export function App(): React.ReactElement {
           </div>
           <button type="button" onClick={handleCopyInvite} className="edu-btn edu-btn-primary" style={{ width: '100%', fontSize: '0.8rem', padding: '0.5rem' }}>
             {copied ? 'Код скопирован!' : 'Код приглашения в сеть'}
+          </button>
+          <button type="button" onClick={() => void handleExportKey()} className="edu-btn edu-btn-secondary" style={{ width: '100%', fontSize: '0.76rem', padding: '0.4rem' }}>
+            Резервный ключ (Ed25519)
           </button>
         </div>
       </aside>

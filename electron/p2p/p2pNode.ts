@@ -3,6 +3,7 @@ import dgram from 'dgram';
 import os from 'os';
 import crypto from 'crypto';
 import { PeerInfo, P2PStatus } from '../../shared/types/ipc';
+import { decryptPacket, encryptPacket } from '../crypto/keys';
 import { LocalStateStore } from '../storage/localStateStore';
 
 const DISCOVERY_PORT = 41234;
@@ -13,7 +14,7 @@ const STUN_SERVERS = [
 ];
 
 interface WireMessage {
-  type: 'HELLO' | 'SYNC_STATE' | 'PEER_EXCHANGE';
+  type: 'HELLO' | 'SYNC_STATE' | 'PEER_EXCHANGE' | 'REQUEST_BLOB' | 'BLOB_DATA';
   networkId: string;
   senderPubKey: string;
   listenPort: number;
@@ -174,12 +175,26 @@ export class P2PNode {
     socket.on('error', () => {});
   }
 
+  private encodeWireLine(msg: WireMessage): string {
+    const raw = JSON.stringify(msg);
+    const secret = this.store.getNetworkSecret();
+    const body = secret ? encryptPacket(raw, secret) : raw;
+    return `${body}\n`;
+  }
+
+  private decodeWireLine(line: string): WireMessage | null {
+    const secret = this.store.getNetworkSecret();
+    const raw = secret ? decryptPacket(line, secret) : line;
+    if (!raw) return null;
+    return JSON.parse(raw) as WireMessage;
+  }
+
   private setupSocket(socket: net.Socket, direction: 'INBOUND' | 'OUTBOUND'): void {
     let buffer = '';
     let remotePubKey: string | null = null;
 
     const sendMsg = (msg: WireMessage): void => {
-      if (!socket.destroyed) socket.write(`${JSON.stringify(msg)}\n`);
+      if (!socket.destroyed) socket.write(this.encodeWireLine(msg));
     };
 
     const localData = this.store.exportSyncPayload();
@@ -201,9 +216,9 @@ export class P2PNode {
       for (const line of lines) {
         if (!line.trim()) continue;
         try {
-          const msg = JSON.parse(line) as WireMessage;
+          const msg = this.decodeWireLine(line);
           const currentLocal = this.store.exportSyncPayload();
-          if (!currentLocal || msg.networkId !== currentLocal.networkId) {
+          if (!msg || !currentLocal || msg.networkId !== currentLocal.networkId) {
             socket.destroy();
             return;
           }
@@ -256,10 +271,44 @@ export class P2PNode {
               msg.payload as Parameters<LocalStateStore['mergeRemoteState']>[0]
             );
             this.lastSyncAt = Date.now();
+
+            // Запрашиваем только те PDF и картинки, которых ещё нет на этом узле
+            for (const missing of this.store.getMissingAttachments()) {
+              sendMsg({
+                type: 'REQUEST_BLOB',
+                networkId: currentLocal.networkId,
+                senderPubKey: this.store.getLocalPubKey(),
+                listenPort: this.listenPort,
+                payload: { sha256Hash: missing.sha256Hash },
+              });
+            }
+
             if (hasChanges) {
               this.broadcastState(remotePubKey ?? undefined);
               this.onStateUpdated();
             }
+          } else if (msg.type === 'REQUEST_BLOB' && msg.payload) {
+            const { sha256Hash } = msg.payload as { sha256Hash: string };
+            const meta = this.store.findAttachmentByHash(sha256Hash);
+            if (meta) {
+              const b64 = this.store.exportAttachmentBase64(meta);
+              if (b64) {
+                sendMsg({
+                  type: 'BLOB_DATA',
+                  networkId: currentLocal.networkId,
+                  senderPubKey: this.store.getLocalPubKey(),
+                  listenPort: this.listenPort,
+                  payload: { meta, base64Data: b64 },
+                });
+              }
+            }
+          } else if (msg.type === 'BLOB_DATA' && msg.payload) {
+            const { meta, base64Data } = msg.payload as {
+              meta: Parameters<LocalStateStore['importAttachmentBase64']>[0];
+              base64Data: string;
+            };
+            this.store.importAttachmentBase64(meta, base64Data);
+            this.onStateUpdated();
           }
         } catch {}
       }
@@ -286,7 +335,7 @@ export class P2PNode {
       listenPort: this.listenPort,
       payload,
     };
-    const serialized = `${JSON.stringify(msg)}\n`;
+    const serialized = this.encodeWireLine(msg);
 
     for (const [pubKey, conn] of this.connections.entries()) {
       if (pubKey !== excludePubKey && !conn.socket.destroyed) {

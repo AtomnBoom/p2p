@@ -47,6 +47,12 @@ const api: ElectronAPI = {
     ipcRenderer.invoke('tests:review-proposal', proposalId, decision),
   recordTestCompletion: (testId, score, total) =>
     ipcRenderer.invoke('tests:record-completion', testId, score, total),
+  exportKeyBackup: () => ipcRenderer.invoke('auth:export-key'),
+  importKeyBackup: (backupBase64) => ipcRenderer.invoke('auth:import-key', backupBase64),
+  createAdditionalNetwork: (networkName) =>
+    ipcRenderer.invoke('network:create-additional', networkName),
+  switchActiveNetwork: (networkId) =>
+    ipcRenderer.invoke('network:switch-active', networkId),
 };
 
 contextBridge.exposeInMainWorld('electronAPI', api);

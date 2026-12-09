@@ -35,6 +35,15 @@ export interface SystemStatus {
   connectedPeersCount: number;
 }
 
+export interface NetworkSummary {
+  networkId: string;
+  networkName: string;
+  usersCount: number;
+  materialsCount: number;
+  localRole: SystemRole;
+  isActive: boolean;
+}
+
 export interface NetworkSnapshot {
   networkId: string;
   networkName: string;
@@ -49,9 +58,11 @@ export interface NetworkSnapshot {
   proposals: MaterialProposal[];
   tests: MaterialTest[];
   testProposals: TestProposal[];
+  testResults: Record<string, { bestScore: number; total: number }>;
   events: GovernanceEvent[];
   auditLogs: AuditLogEntry[];
   p2pStatus: P2PStatus;
+  allNetworks: NetworkSummary[];
 }
 
 export interface ElectronAPI {
@@ -108,6 +119,10 @@ export interface ElectronAPI {
     score: number,
     total: number
   ) => Promise<NetworkSnapshot>;
+  exportKeyBackup: () => Promise<string>;
+  importKeyBackup: (backupBase64: string) => Promise<NetworkSnapshot>;
+  createAdditionalNetwork: (networkName: string) => Promise<NetworkSnapshot>;
+  switchActiveNetwork: (networkId: string) => Promise<NetworkSnapshot>;
 }
 
 declare global {

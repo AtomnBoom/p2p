@@ -59,3 +59,37 @@ export function verifySignature(
 export function sha256Hex(data: string): string {
   return crypto.createHash('sha256').update(data, 'utf-8').digest('hex');
 }
+
+export function generateNetworkSecret(): string {
+  return crypto.randomBytes(32).toString('hex');
+}
+
+export function encryptPacket(plainText: string, secretHex: string): string {
+  const key = Buffer.from(secretHex, 'hex');
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(plainText, 'utf-8'), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+  return `${iv.toString('hex')}:${authTag.toString('hex')}:${encrypted.toString('hex')}`;
+}
+
+export function decryptPacket(cipherLine: string, secretHex: string): string | null {
+  try {
+    const parts = cipherLine.trim().split(':');
+    const ivHex = parts.at(0);
+    const tagHex = parts.at(1);
+    const dataHex = parts.at(2);
+    if (!ivHex || !tagHex || !dataHex) return null;
+
+    const key = Buffer.from(secretHex, 'hex');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(ivHex, 'hex'));
+    decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
+    const decrypted = Buffer.concat([
+      decipher.update(Buffer.from(dataHex, 'hex')),
+      decipher.final(),
+    ]);
+    return decrypted.toString('utf-8');
+  } catch {
+    return null;
+  }
+}

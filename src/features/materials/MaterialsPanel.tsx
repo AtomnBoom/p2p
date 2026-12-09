@@ -16,6 +16,7 @@ export function MaterialsPanel({
   onUpdate,
 }: MaterialsPanelProps): React.ReactElement {
   const [selectedSubjectId, setSelectedSubjectId] = useState<string>('ALL');
+  const [searchQuery, setSearchQuery] = useState<string>('');
   const [openedMaterial, setOpenedMaterial] = useState<StudyMaterial | null>(null);
   const [readingBook, setReadingBook] = useState<{ pdf: AttachmentMeta; title: string } | null>(null);
   const [runningTest, setRunningTest] = useState<MaterialTest | null>(null);
@@ -56,9 +57,15 @@ export function MaterialsPanel({
     return isTeacher && Boolean(me?.assignedSubjectIds.includes(mat.subjectId));
   };
 
-  const visibleMaterials = (snapshot.materials ?? []).filter(
-    (m) => selectedSubjectId === 'ALL' || m.subjectId === selectedSubjectId
-  );
+  const visibleMaterials = (snapshot.materials ?? []).filter((m) => {
+    const matchesSubject = selectedSubjectId === 'ALL' || m.subjectId === selectedSubjectId;
+    const q = searchQuery.trim().toLowerCase();
+    const matchesQuery =
+      !q ||
+      m.title.toLowerCase().includes(q) ||
+      m.contentMarkdown.toLowerCase().includes(q);
+    return matchesSubject && matchesQuery;
+  });
 
   const handleReview = async (id: string, decision: 'APPROVED' | 'REJECTED'): Promise<void> => {
     const updated = await window.electronAPI.reviewMaterialProposal(id, decision);
@@ -168,15 +175,25 @@ export function MaterialsPanel({
           ))}
         </div>
 
-        {canCreateAny && (
-          <button
-            type="button"
-            onClick={() => setEditorState({ open: true, material: null })}
-            className="edu-btn edu-btn-primary"
-          >
-            {isAdmin && !isOwner ? '+ Предложить пособие' : '+ Добавить пособие'}
-          </button>
-        )}
+        <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Поиск пособия..."
+            className="edu-input"
+            style={{ width: '220px', padding: '0.45rem 0.75rem', fontSize: '0.84rem' }}
+          />
+          {canCreateAny && (
+            <button
+              type="button"
+              onClick={() => setEditorState({ open: true, material: null })}
+              className="edu-btn edu-btn-primary"
+            >
+              {isAdmin && !isOwner ? '+ Предложить пособие' : '+ Добавить пособие'}
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Список пособий (Сетка карточек) */}
@@ -189,13 +206,21 @@ export function MaterialsPanel({
           {visibleMaterials.map((mat) => {
             const subj = snapshot.subjects.find((s) => s.id === mat.subjectId);
             const matTest = (snapshot.tests ?? []).find((t) => t.materialId === mat.id) ?? null;
+            const testResult = matTest ? snapshot.testResults?.[matTest.id] : undefined;
             return (
               <div key={mat.id} className="edu-card" style={{ padding: '1.25rem', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: '1rem' }}>
                 <div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', marginBottom: '0.4rem' }}>
-                    <span style={{ fontSize: '0.75rem', fontWeight: 700, padding: '2px 8px', borderRadius: '6px', background: 'var(--accent-soft)', color: 'var(--accent-primary)' }}>
-                      {subj?.title}
-                    </span>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', marginBottom: '0.4rem', flexWrap: 'wrap' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                      <span style={{ fontSize: '0.75rem', fontWeight: 700, padding: '2px 8px', borderRadius: '6px', background: 'var(--accent-soft)', color: 'var(--accent-primary)' }}>
+                        {subj?.title}
+                      </span>
+                      {testResult && (
+                        <span style={{ fontSize: '0.73rem', fontWeight: 700, padding: '2px 8px', borderRadius: '6px', background: 'rgba(22, 163, 74, 0.16)', color: '#16a34a' }}>
+                          Сдано: {testResult.bestScore}/{testResult.total}
+                        </span>
+                      )}
+                    </div>
                     {canEditMaterial(mat) && (
                       <div style={{ display: 'flex', gap: '0.35rem' }}>
                         <button

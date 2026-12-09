@@ -58,9 +58,11 @@ function buildSnapshot(store: LocalStateStore, govState: GovernanceState): Netwo
     proposals: store.getProposals(),
     tests: store.getTests(),
     testProposals: store.getTestProposals(),
+    testResults: store.getTestResults(),
     events: govState.appliedEvents,
     auditLogs: store.getAuditLogs(),
     p2pStatus: p2p.getStatus(),
+    allNetworks: store.getAllNetworksSummary(),
   };
 }
 
@@ -78,7 +80,11 @@ function createWindow(): void {
     },
   });
 
-  mainWindow.loadURL('http://127.0.0.1:5173');
+  if (app.isPackaged) {
+    void mainWindow.loadFile(path.join(__dirname, '../../dist/index.html'));
+  } else {
+    void mainWindow.loadURL('http://127.0.0.1:5173');
+  }
 }
 ipcMain.handle('system:get-status', async (): Promise<SystemStatus> => {
   const { store, p2p } = ensureCore();
@@ -359,6 +365,49 @@ ipcMain.handle(
   async (_event, testId: string, score: number, total: number): Promise<NetworkSnapshot> => {
     const { store, p2p } = ensureCore();
     const govState = store.recordTestCompletion(testId, score, total);
+    p2p.broadcastState();
+    return buildSnapshot(store, govState);
+  }
+);
+
+ipcMain.handle('auth:export-key', async (): Promise<string> => {
+  const { store } = ensureCore();
+  return store.exportKeyBackup();
+});
+
+ipcMain.handle(
+  'auth:import-key',
+  async (_event, backupBase64: string): Promise<NetworkSnapshot> => {
+    const { store, p2p } = ensureCore();
+    const govState = store.importKeyBackup(backupBase64);
+    for (const ep of store.getBootstrapEndpoints()) {
+      const [h, p] = ep.split(':');
+      if (h && Number(p)) p2p.connectToPeer(h, Number(p));
+    }
+    p2p.broadcastState();
+    return buildSnapshot(store, govState);
+  }
+);
+
+ipcMain.handle(
+  'network:create-additional',
+  async (_event, networkName: string): Promise<NetworkSnapshot> => {
+    const { store, p2p } = ensureCore();
+    const govState = store.createAdditionalNetwork(networkName);
+    p2p.broadcastState();
+    return buildSnapshot(store, govState);
+  }
+);
+
+ipcMain.handle(
+  'network:switch-active',
+  async (_event, networkId: string): Promise<NetworkSnapshot> => {
+    const { store, p2p } = ensureCore();
+    const govState = store.switchActiveNetwork(networkId);
+    for (const ep of store.getBootstrapEndpoints()) {
+      const [h, p] = ep.split(':');
+      if (h && Number(p)) p2p.connectToPeer(h, Number(p));
+    }
     p2p.broadcastState();
     return buildSnapshot(store, govState);
   }
