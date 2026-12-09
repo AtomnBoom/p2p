@@ -153,6 +153,11 @@ export function NetworkMonitorPanel({
               Последняя синхронизация:{' '}
               {p2p.lastSyncAt ? new Date(p2p.lastSyncAt).toLocaleTimeString('ru-RU') : 'Ожидание пиров'}
             </p>
+            <div style={{ marginTop: '0.45rem', fontSize: '0.78rem', color: p2p.listenPort > 0 ? '#16a34a' : '#ef4444' }}>
+              {p2p.listenPort > 0
+                ? `● Сокет прослушивания активен (порт ${p2p.listenPort}). Если пиры в LAN не видны, разрешите приложение в Брандмауэре Windows.`
+                : '● Ошибка открытия TCP-порта'}
+            </div>
           </div>
 
           {import.meta.env.DEV && (

@@ -56,6 +56,12 @@ const api: ElectronAPI = {
     ipcRenderer.invoke('network:create-additional', networkName),
   switchActiveNetwork: (networkId) =>
     ipcRenderer.invoke('network:switch-active', networkId),
+  deleteMaterial: (materialId) =>
+    ipcRenderer.invoke('materials:delete', materialId),
+  deleteTest: (testId) =>
+    ipcRenderer.invoke('tests:delete', testId),
+  deleteSubject: (subjectId) =>
+    ipcRenderer.invoke('subjects:delete', subjectId),
 };
 
 contextBridge.exposeInMainWorld('electronAPI', api);

@@ -1,6 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import { spawn } from 'child_process';
 import path from 'path';
+import fs from 'fs';
 import { AttachmentMeta, TestQuestion } from '../shared/types/content';
 import { NetworkSnapshot, SystemStatus } from '../shared/types/ipc';
 import { UserProfileData } from '../shared/types/user';
@@ -67,11 +68,20 @@ function buildSnapshot(store: LocalStateStore, govState: GovernanceState): Netwo
 }
 
 function createWindow(): void {
+  const baseBuildDir = app.isPackaged
+    ? path.join(process.resourcesPath, 'app', 'build')
+    : path.join(__dirname, '../../build');
+  const icoFile = path.join(baseBuildDir, 'icon.ico');
+  const pngFile = path.join(baseBuildDir, 'icon.png');
+  const iconPath = fs.existsSync(icoFile) ? icoFile : pngFile;
+
   mainWindow = new BrowserWindow({
     width: 1320,
     height: 840,
     minWidth: 980,
     minHeight: 660,
+    title: 'Децентрализованная образовательная P2P-платформа',
+    icon: iconPath,
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -429,6 +439,27 @@ ipcMain.handle(
     return buildSnapshot(store, govState);
   }
 );
+
+ipcMain.handle('materials:delete', async (_event, materialId: string): Promise<NetworkSnapshot> => {
+  const { store, p2p } = ensureCore();
+  const govState = store.deleteMaterial(materialId);
+  p2p.broadcastState();
+  return buildSnapshot(store, govState);
+});
+
+ipcMain.handle('tests:delete', async (_event, testId: string): Promise<NetworkSnapshot> => {
+  const { store, p2p } = ensureCore();
+  const govState = store.deleteTest(testId);
+  p2p.broadcastState();
+  return buildSnapshot(store, govState);
+});
+
+ipcMain.handle('subjects:delete', async (_event, subjectId: string): Promise<NetworkSnapshot> => {
+  const { store, p2p } = ensureCore();
+  const govState = store.deleteSubject(subjectId);
+  p2p.broadcastState();
+  return buildSnapshot(store, govState);
+});
 
 app.whenReady().then(() => {
   ensureCore();

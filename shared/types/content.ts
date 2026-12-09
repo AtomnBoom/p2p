@@ -24,6 +24,7 @@ export interface StudyMaterial {
   authorPubKey: string;
   lastModifiedByPubKey: string;
   updatedAt: number;
+  signature?: string;
 }
 
 export type ProposalStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
@@ -61,6 +62,7 @@ export interface MaterialTest {
   questions: TestQuestion[];
   authorPubKey: string;
   updatedAt: number;
+  signature?: string;
 }
 
 export interface TestProposal {

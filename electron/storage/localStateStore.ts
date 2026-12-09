@@ -24,6 +24,7 @@ import {
   sha256Hex,
   signData,
   unlockPrivateKeyWithPassword,
+  verifySignature,
 } from '../crypto/keys';
 import { computeGovernanceState, GovernanceState } from '../core/governanceEngine';
 import { execFile } from 'child_process';
@@ -63,6 +64,7 @@ interface PersistedVault {
   tests: MaterialTest[];
   testProposals: TestProposal[];
   testResults: Record<string, TestResultSummary>;
+  deletedIds: string[];
   governanceEvents: GovernanceEvent[];
   auditLogs: AuditLogEntry[];
   extraNetworks: SavedNetworkSlot[];
@@ -130,6 +132,7 @@ export class LocalStateStore {
           tests: parsed.tests ?? [],
           testProposals: parsed.testProposals ?? [],
           testResults: parsed.testResults ?? {},
+          deletedIds: parsed.deletedIds ?? [],
           governanceEvents: parsed.governanceEvents ?? [],
           auditLogs: parsed.auditLogs ?? [],
           extraNetworks: parsed.extraNetworks ?? [],
@@ -175,6 +178,7 @@ export class LocalStateStore {
       tests: [],
       testProposals: [],
       testResults: {},
+      deletedIds: [],
       governanceEvents: [],
       auditLogs: [],
       extraNetworks: [],
@@ -421,6 +425,7 @@ export class LocalStateStore {
     this.data.tests = [];
     this.data.testProposals = [];
     this.data.testResults = {};
+    this.data.deletedIds = [];
     this.data.governanceEvents = [{ ...unsignedGenesis, signature }];
     this.data.auditLogs = [];
     this.appendAuditLog('NETWORK_CREATED', networkId, `Создана сеть «${this.data.networkName}»`);
@@ -664,9 +669,11 @@ export class LocalStateStore {
       return state;
     }
 
+    const privKey = this.requireSession().privateKeyHex;
     if (payload.materialId) {
       const existing = this.data.materials.find((m) => m.id === payload.materialId);
       if (!existing) throw new Error('Пособие не найдено');
+      const sig = signData({ id: existing.id, title: payload.title.trim(), updatedAt: now, signer: myPubKey }, privKey);
       Object.assign(existing, {
         title: payload.title.trim(),
         contentMarkdown: payload.contentMarkdown,
@@ -674,10 +681,13 @@ export class LocalStateStore {
         attachments: payload.attachments,
         lastModifiedByPubKey: myPubKey,
         updatedAt: now,
+        signature: sig,
       });
     } else {
+      const newId = crypto.randomUUID();
+      const sig = signData({ id: newId, title: payload.title.trim(), updatedAt: now, signer: myPubKey }, privKey);
       this.data.materials.unshift({
-        id: crypto.randomUUID(),
+        id: newId,
         subjectId: payload.subjectId,
         title: payload.title.trim(),
         contentMarkdown: payload.contentMarkdown,
@@ -686,6 +696,7 @@ export class LocalStateStore {
         authorPubKey: myPubKey,
         lastModifiedByPubKey: myPubKey,
         updatedAt: now,
+        signature: sig,
       });
     }
     this.saveVaultToDisk(this.data);
@@ -703,29 +714,36 @@ export class LocalStateStore {
     prop.reviewedAt = now;
 
     if (decision === 'APPROVED') {
+      const ownerPub = this.getLocalPubKey();
+      const ownerPriv = this.requireSession().privateKeyHex;
       if (prop.materialId) {
         const ex = this.data.materials.find((m) => m.id === prop.materialId);
         if (ex) {
+          const sig = signData({ id: ex.id, title: prop.proposedTitle, updatedAt: now, signer: ownerPub }, ownerPriv);
           Object.assign(ex, {
             title: prop.proposedTitle,
             contentMarkdown: prop.proposedContentMarkdown,
             bookPdf: prop.proposedBookPdf ?? null,
             attachments: prop.proposedAttachments,
-            lastModifiedByPubKey: prop.proposedByAdminPubKey,
+            lastModifiedByPubKey: ownerPub,
             updatedAt: now,
+            signature: sig,
           });
         }
       } else {
+        const newId = crypto.randomUUID();
+        const sig = signData({ id: newId, title: prop.proposedTitle, updatedAt: now, signer: ownerPub }, ownerPriv);
         this.data.materials.unshift({
-          id: crypto.randomUUID(),
+          id: newId,
           subjectId: prop.subjectId,
           title: prop.proposedTitle,
           contentMarkdown: prop.proposedContentMarkdown,
           bookPdf: prop.proposedBookPdf ?? null,
           attachments: prop.proposedAttachments,
           authorPubKey: prop.proposedByAdminPubKey,
-          lastModifiedByPubKey: prop.proposedByAdminPubKey,
+          lastModifiedByPubKey: ownerPub,
           updatedAt: now,
+          signature: sig,
         });
       }
     }
@@ -796,20 +814,72 @@ export class LocalStateStore {
       return state;
     }
 
+    const privKey = this.requireSession().privateKeyHex;
     const ex = this.data.tests.find((t) => t.materialId === payload.materialId);
     if (ex) {
-      Object.assign(ex, { title: payload.title.trim(), questions: payload.questions, updatedAt: now });
+      const sig = signData({ id: ex.id, title: payload.title.trim(), updatedAt: now, signer: myPubKey }, privKey);
+      Object.assign(ex, { title: payload.title.trim(), questions: payload.questions, authorPubKey: myPubKey, updatedAt: now, signature: sig });
     } else {
+      const newId = crypto.randomUUID();
+      const sig = signData({ id: newId, title: payload.title.trim(), updatedAt: now, signer: myPubKey }, privKey);
       this.data.tests.unshift({
-        id: crypto.randomUUID(),
+        id: newId,
         materialId: payload.materialId,
         subjectId: mat.subjectId,
         title: payload.title.trim(),
         questions: payload.questions,
         authorPubKey: myPubKey,
         updatedAt: now,
+        signature: sig,
       });
     }
+    this.saveVaultToDisk(this.data);
+    return state;
+  }
+
+  public deleteMaterial(materialId: string): GovernanceState {
+    const state = this.getGovernanceState();
+    const myPubKey = this.getLocalPubKey();
+    const mat = this.data.materials.find((m) => m.id === materialId);
+    if (!mat) return state;
+    const me = state.users[myPubKey];
+    const isOwner = state.owners.includes(myPubKey);
+    const isTeacher = me?.role === 'TEACHER' && me.assignedSubjectIds.includes(mat.subjectId);
+    if (!isOwner && !isTeacher) throw new Error('Удалять пособия может только Владелец или Преподаватель предмета');
+
+    this.data.materials = this.data.materials.filter((m) => m.id !== materialId);
+    const linkedTests = this.data.tests.filter((t) => t.materialId === materialId).map((t) => t.id);
+    this.data.tests = this.data.tests.filter((t) => t.materialId !== materialId);
+    this.data.deletedIds = Array.from(new Set([...this.data.deletedIds, materialId, ...linkedTests]));
+    this.appendAuditLog('MATERIAL_PUBLISHED', materialId, `Удалено пособие «${mat.title}»`);
+    this.saveVaultToDisk(this.data);
+    return state;
+  }
+
+  public deleteTest(testId: string): GovernanceState {
+    const state = this.getGovernanceState();
+    const myPubKey = this.getLocalPubKey();
+    const test = this.data.tests.find((t) => t.id === testId);
+    if (!test) return state;
+    const me = state.users[myPubKey];
+    const isOwner = state.owners.includes(myPubKey);
+    const isTeacher = me?.role === 'TEACHER' && me.assignedSubjectIds.includes(test.subjectId);
+    if (!isOwner && !isTeacher) throw new Error('Удалять тесты может только Владелец или Преподаватель предмета');
+
+    this.data.tests = this.data.tests.filter((t) => t.id !== testId);
+    this.data.deletedIds = Array.from(new Set([...this.data.deletedIds, testId]));
+    this.appendAuditLog('MATERIAL_PUBLISHED', testId, `Удалён тест «${test.title}»`);
+    this.saveVaultToDisk(this.data);
+    return state;
+  }
+
+  public deleteSubject(subjectId: string): GovernanceState {
+    const state = this.assertIsOwner();
+    const subj = this.data.subjects.find((s) => s.id === subjectId);
+    if (!subj) return state;
+    this.data.subjects = this.data.subjects.filter((s) => s.id !== subjectId);
+    this.data.deletedIds = Array.from(new Set([...this.data.deletedIds, subjectId]));
+    this.appendAuditLog('MATERIAL_PUBLISHED', subjectId, `Удалена дисциплина «${subj.title}»`);
     this.saveVaultToDisk(this.data);
     return state;
   }
@@ -887,6 +957,7 @@ export class LocalStateStore {
       proposals: this.data.proposals,
       tests: this.data.tests,
       testProposals: this.data.testProposals,
+      deletedIds: this.data.deletedIds,
       governanceEvents: this.data.governanceEvents,
       auditLogs: this.data.auditLogs,
     };
@@ -917,7 +988,23 @@ export class LocalStateStore {
     for (const s of remote.subjects) {
       if (!this.data.subjects.some((ls) => ls.id === s.id)) { this.data.subjects.push(s); changed = true; }
     }
+    for (const delId of remote.deletedIds ?? []) {
+      if (!this.data.deletedIds.includes(delId)) {
+        this.data.deletedIds.push(delId);
+        this.data.materials = this.data.materials.filter((m) => m.id !== delId);
+        this.data.tests = this.data.tests.filter((t) => t.id !== delId);
+        this.data.subjects = this.data.subjects.filter((s) => s.id !== delId);
+        changed = true;
+      }
+    }
+
     for (const rm of remote.materials) {
+      if (this.data.deletedIds.includes(rm.id)) continue;
+      if (rm.signature) {
+        const signer = rm.lastModifiedByPubKey || rm.authorPubKey;
+        const ok = verifySignature({ id: rm.id, title: rm.title, updatedAt: rm.updatedAt, signer }, rm.signature, signer);
+        if (!ok) continue;
+      }
       const lm = this.data.materials.find((m) => m.id === rm.id);
       if (!lm) { this.data.materials.push(rm); changed = true; }
       else if (rm.updatedAt > lm.updatedAt) { Object.assign(lm, rm); changed = true; }
@@ -928,6 +1015,11 @@ export class LocalStateStore {
       else if (lp.status === 'PENDING' && rp.status !== 'PENDING') { Object.assign(lp, rp); changed = true; }
     }
     for (const rt of remote.tests) {
+      if (this.data.deletedIds.includes(rt.id)) continue;
+      if (rt.signature) {
+        const ok = verifySignature({ id: rt.id, title: rt.title, updatedAt: rt.updatedAt, signer: rt.authorPubKey }, rt.signature, rt.authorPubKey);
+        if (!ok) continue;
+      }
       const lt = this.data.tests.find((t) => t.id === rt.id);
       if (!lt) { this.data.tests.push(rt); changed = true; }
       else if (rt.updatedAt > lt.updatedAt) { Object.assign(lt, rt); changed = true; }

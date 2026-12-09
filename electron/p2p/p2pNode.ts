@@ -10,7 +10,9 @@ import { LocalStateStore } from '../storage/localStateStore';
 
 const DISCOVERY_PORT = 41234;
 const MULTICAST_ADDR = '239.255.42.99';
-const CHUNK_SIZE = 256 * 1024; // 256 КБ на один сетевой пакет
+const CHUNK_SIZE = 256 * 1024;
+const MAX_BUFFER_BYTES = 2 * 1024 * 1024; // Защита от DoS-переполнения памяти
+const MAX_PACKET_AGE_MS = 60_000; // Защита от Replay-атак (60 сек)
 const STUN_SERVERS = [
   { host: ['stun', 'l', 'google', 'com'].join('.'), port: 19302 },
   { host: ['stun', 'cloudflare', 'com'].join('.'), port: 3478 },
@@ -21,6 +23,7 @@ interface WireMessage {
   networkId: string;
   senderPubKey: string;
   listenPort: number;
+  sentAt?: number;
   publicEndpoint?: string | null;
   payload?: unknown;
 }
@@ -253,7 +256,8 @@ export class P2PNode {
   }
 
   private encodeWireLine(msg: WireMessage): string {
-    const raw = JSON.stringify(msg);
+    const stamped: WireMessage = { ...msg, sentAt: Date.now() };
+    const raw = JSON.stringify(stamped);
     const secret = this.store.getNetworkSecret();
     return `${secret ? encryptPacket(raw, secret) : raw}\n`;
   }
@@ -261,7 +265,12 @@ export class P2PNode {
   private decodeWireLine(line: string): WireMessage | null {
     const secret = this.store.getNetworkSecret();
     const raw = secret ? decryptPacket(line, secret) : line;
-    return raw ? (JSON.parse(raw) as WireMessage) : null;
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as WireMessage;
+    if (parsed.sentAt && Math.abs(Date.now() - parsed.sentAt) > MAX_PACKET_AGE_MS) {
+      return null; // Отбрасываем устаревший/повторно воспроизведённый пакет
+    }
+    return parsed;
   }
 
   private setupSocket(socket: net.Socket, direction: 'INBOUND' | 'OUTBOUND'): void {
@@ -276,6 +285,10 @@ export class P2PNode {
 
     socket.on('data', (chunk) => {
       buffer += chunk.toString('utf-8');
+      if (buffer.length > MAX_BUFFER_BYTES) {
+        socket.destroy();
+        return;
+      }
       const lines = buffer.split('\n');
       buffer = lines.pop() ?? '';
 

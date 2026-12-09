@@ -239,6 +239,21 @@ export function MaterialsPanel({
                         >
                           {isAdmin && !isOwner ? 'Правка' : 'Изменить'}
                         </button>
+                        {(!isAdmin || isOwner) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (confirm(`Удалить пособие «${mat.title}» у всех участников сети?`)) {
+                                void window.electronAPI.deleteMaterial(mat.id).then(onUpdate);
+                              }
+                            }}
+                            className="edu-btn edu-btn-secondary"
+                            style={{ padding: '0.28rem 0.55rem', fontSize: '0.76rem', color: '#ef4444' }}
+                            title="Удалить пособие"
+                          >
+                            ✕
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>

@@ -146,6 +146,9 @@ export function OnboardingScreen({
                     <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, marginBottom: '0.3rem', color: 'var(--text-secondary)' }}>Дополнительная информация</label>
                     <input type="text" value={additionalInfo} onChange={(e) => setAdditionalInfo(e.target.value)} placeholder="Необязательно" className="edu-input" />
                   </div>
+                  <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)', background: 'var(--bg-subtle)', padding: '0.55rem 0.75rem', borderRadius: '8px', border: '1px solid var(--border-light)' }}>
+                    Внимание: ваш личный криптографический ключ шифруется паролем через PBKDF2-SHA512. Запомните пароль — восстановление без сервера невозможно.
+                  </div>
                 </>
               )}
 

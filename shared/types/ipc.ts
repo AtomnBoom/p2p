@@ -126,6 +126,9 @@ export interface ElectronAPI {
   ) => Promise<NetworkSnapshot>;
   createAdditionalNetwork: (networkName: string) => Promise<NetworkSnapshot>;
   switchActiveNetwork: (networkId: string) => Promise<NetworkSnapshot>;
+  deleteMaterial: (materialId: string) => Promise<NetworkSnapshot>;
+  deleteTest: (testId: string) => Promise<NetworkSnapshot>;
+  deleteSubject: (subjectId: string) => Promise<NetworkSnapshot>;
 }
 
 declare global {
