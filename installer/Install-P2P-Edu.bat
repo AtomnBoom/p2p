@@ -1,5 +1,4 @@
 @echo off
-chcp 65001 >nul
-title Установка: Децентрализованная образовательная P2P-платформа
+title P2P Edu Platform Installer
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0Install-P2P-Edu.ps1"
 pause

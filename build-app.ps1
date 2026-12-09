@@ -1,7 +1,6 @@
 $ErrorActionPreference = "Stop"
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
-Write-Host "=== Сборка портативного приложения P2P-Edu-Platform ===" -ForegroundColor Cyan
+Write-Host "=== Building portable P2P-Edu-Platform ===" -ForegroundColor Cyan
 
 npx vite build
 npx tsc -p tsconfig.electron.json
@@ -21,9 +20,9 @@ Copy-Item -Path "package.json", "dist", "dist-electron" -Destination $AppDir -Re
 if (Test-Path "build") {
     Copy-Item -Path "build" -Destination $AppDir -Recurse -Force
     if (Test-Path "build\icon.ico") {
-        Write-Host "Вшиваем иконку build\icon.ico в .exe файл..." -ForegroundColor Yellow
-        npx --yes rcedit $NewExePath --set-icon "build\icon.ico"
+        Write-Host "Embedding build\icon.ico into .exe..." -ForegroundColor Yellow
+        try { npx --yes rcedit $NewExePath --set-icon "build\icon.ico" } catch {}
     }
 }
 
-Write-Host "`nГотово! Портативное приложение собрано в папке: $OutDir" -ForegroundColor Green
+Write-Host "`nDone! Portable build ready at: $OutDir" -ForegroundColor Green
