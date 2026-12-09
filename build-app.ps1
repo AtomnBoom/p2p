@@ -21,7 +21,8 @@ if (Test-Path "build") {
     Copy-Item -Path "build" -Destination $AppDir -Recurse -Force
     if (Test-Path "build\icon.ico") {
         Write-Host "Embedding build\icon.ico into .exe..." -ForegroundColor Yellow
-        try { npx --yes rcedit $NewExePath --set-icon "build\icon.ico" } catch {}
+        npm install --no-save rcedit@4.0.1 | Out-Null
+        node -e "require('rcedit')(process.argv[1], { icon: process.argv[2] })" $NewExePath "build\icon.ico"
     }
 }
 

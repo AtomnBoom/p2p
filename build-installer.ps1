@@ -59,9 +59,11 @@ if (-not (Test-Path $OutExe)) {
     throw "Failed to create P2PInstaller.exe"
 }
 
-if (Test-Path "build\icon.ico") {
+if (Test-Path "build\icon.png") {
+    node scripts/png-to-ico.mjs
     Write-Host "Applying build\icon.ico to P2PInstaller.exe..." -ForegroundColor Yellow
-    npx --yes rcedit $OutExe --set-icon "build\icon.ico"
+    if (-not (Test-Path "node_modules\rcedit")) { npm install --no-save rcedit@4.0.1 | Out-Null }
+    node -e "require('rcedit')(process.argv[1], { icon: process.argv[2] })" $OutExe "build\icon.ico"
 }
 
 Write-Host "Done! Standalone installer created at: $OutExe" -ForegroundColor Green
