@@ -93,3 +93,41 @@ export function decryptPacket(cipherLine: string, secretHex: string): string | n
     return null;
   }
 }
+export function derivePasswordKey(password: string, saltHex: string): {
+  hashHex: string;
+  encryptionKeyHex: string;
+} {
+  const derived = crypto.pbkdf2Sync(password, Buffer.from(saltHex, 'hex'), 100000, 64, 'sha512');
+  return {
+    hashHex: derived.subarray(0, 32).toString('hex'),
+    encryptionKeyHex: derived.subarray(32, 64).toString('hex'),
+  };
+}
+
+export function createPasswordCredentials(password: string): {
+  saltHex: string;
+  hashHex: string;
+  encryptionKeyHex: string;
+} {
+  const saltHex = crypto.randomBytes(16).toString('hex');
+  const { hashHex, encryptionKeyHex } = derivePasswordKey(password, saltHex);
+  return { saltHex, hashHex, encryptionKeyHex };
+}
+
+export function protectPrivateKeyWithPassword(
+  privateKeyHex: string,
+  encryptionKeyHex: string
+): string {
+  return encryptPacket(privateKeyHex, encryptionKeyHex);
+}
+
+export function unlockPrivateKeyWithPassword(
+  encryptedPrivateKey: string,
+  password: string,
+  saltHex: string,
+  expectedHashHex: string
+): string | null {
+  const { hashHex, encryptionKeyHex } = derivePasswordKey(password, saltHex);
+  if (hashHex !== expectedHashHex) return null;
+  return decryptPacket(encryptedPrivateKey, encryptionKeyHex);
+}

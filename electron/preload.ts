@@ -5,10 +5,15 @@ import { UserProfileData } from '../shared/types/user';
 
 const api: ElectronAPI = {
   getSystemStatus: () => ipcRenderer.invoke('system:get-status'),
-  createNetwork: (networkName: string, profile: UserProfileData) =>
-    ipcRenderer.invoke('network:create', networkName, profile),
-  joinNetwork: (inviteCode: string, profile: UserProfileData) =>
-    ipcRenderer.invoke('network:join', inviteCode, profile),
+  loginWithCredentials: (login: string, password: string) =>
+    ipcRenderer.invoke('auth:login', login, password),
+  registerAccount: (login: string, password: string, profile: UserProfileData) =>
+    ipcRenderer.invoke('auth:register', login, password, profile),
+  logoutAccount: () => ipcRenderer.invoke('auth:logout'),
+  attachNetworkByKey: (networkKey: string) =>
+    ipcRenderer.invoke('network:attach-key', networkKey),
+  createInitialNetwork: (networkName: string) =>
+    ipcRenderer.invoke('network:create-initial', networkName),
   getNetworkSnapshot: () => ipcRenderer.invoke('network:get-snapshot'),
   verifyAndUpdateUser: (targetPubKey: string, updatedProfile: UserProfileData) =>
     ipcRenderer.invoke('users:verify-update', targetPubKey, updatedProfile),
@@ -47,8 +52,6 @@ const api: ElectronAPI = {
     ipcRenderer.invoke('tests:review-proposal', proposalId, decision),
   recordTestCompletion: (testId, score, total) =>
     ipcRenderer.invoke('tests:record-completion', testId, score, total),
-  exportKeyBackup: () => ipcRenderer.invoke('auth:export-key'),
-  importKeyBackup: (backupBase64) => ipcRenderer.invoke('auth:import-key', backupBase64),
   createAdditionalNetwork: (networkName) =>
     ipcRenderer.invoke('network:create-additional', networkName),
   switchActiveNetwork: (networkId) =>

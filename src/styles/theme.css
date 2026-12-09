@@ -114,3 +114,18 @@ select.edu-input option {
   background: var(--bg-sidebar);
   color: var(--text-primary);
 }
+@keyframes edu-marquee {
+  0% { transform: translateX(0%); }
+  50% { transform: translateX(-45%); }
+  100% { transform: translateX(0%); }
+}
+
+.edu-marquee-wrap {
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.edu-marquee-wrap:hover .edu-marquee-text {
+  display: inline-block;
+  animation: edu-marquee 7s ease-in-out infinite;
+}

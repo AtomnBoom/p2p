@@ -83,7 +83,7 @@ export function App(): React.ReactElement {
     async function init(): Promise<void> {
       const sysStatus = await window.electronAPI.getSystemStatus();
       setStatus(sysStatus);
-      if (sysStatus.isInitialized) {
+      if (sysStatus.isAuthenticated && sysStatus.hasNetwork) {
         const netSnapshot = await window.electronAPI.getNetworkSnapshot();
         setSnapshot(netSnapshot);
       }
@@ -102,16 +102,17 @@ export function App(): React.ReactElement {
   if (!status) {
     return (
       <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-secondary)' }}>
-        Инициализация криптографического ядра...
+        Расшифровка защищённого контейнера...
       </div>
     );
   }
 
-  if (!snapshot) {
+  if (!status.isAuthenticated || !snapshot) {
     return (
       <OnboardingScreen
-        localPubKey={status.localPubKey}
-        onComplete={(newSnapshot) => setSnapshot(newSnapshot)}
+        status={status}
+        onStatusChange={setStatus}
+        onNetworkReady={(newSnapshot) => setSnapshot(newSnapshot)}
       />
     );
   }
@@ -134,10 +135,10 @@ export function App(): React.ReactElement {
     setTimeout(() => setCopied(false), 2000);
   };
 
-  const handleExportKey = async (): Promise<void> => {
-    const backup = await window.electronAPI.exportKeyBackup();
-    await navigator.clipboard.writeText(backup);
-    alert('Резервная копия вашего личного крипто-ключа (Ed25519) скопирована в буфер обмена! Сохраните её в надёжном месте.');
+  const handleLogout = async (): Promise<void> => {
+    const nextStatus = await window.electronAPI.logoutAccount();
+    setStatus(nextStatus);
+    setSnapshot(null);
   };
 
   const isAccountVerified = Boolean(safeSnapshot.localUser?.isVerified) && safeSnapshot.localRole !== 'PENDING';
@@ -161,8 +162,8 @@ export function App(): React.ReactElement {
               <strong>Статус P2P-связи:</strong> {peersCount > 0 ? `Подключено узлов: ${peersCount}` : 'Поиск активных узлов сети...'}
             </div>
           </div>
-          <button type="button" onClick={() => void handleExportKey()} className="edu-btn edu-btn-secondary" style={{ width: '100%' }}>
-            Сохранить резервный ключ профиля (Ed25519)
+          <button type="button" onClick={() => void handleLogout()} className="edu-btn edu-btn-secondary" style={{ width: '100%' }}>
+            Выйти из учётной записи
           </button>
         </div>
       </div>
@@ -177,12 +178,12 @@ export function App(): React.ReactElement {
       <aside style={{ width: '270px', flexShrink: 0, background: 'var(--bg-sidebar)', borderRight: '1px solid var(--border-light)', backdropFilter: 'blur(14px)', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', padding: '1.35rem 1rem' }}>
         <div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', padding: '0 0.4rem', marginBottom: '1.5rem' }}>
-            <div style={{ width: '38px', height: '38px', borderRadius: '11px', background: 'var(--accent-primary)', color: 'var(--accent-contrast)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 800, fontSize: '0.95rem', boxShadow: 'var(--glow-effect)' }}>
+            <div style={{ width: '40px', height: '40px', flexShrink: 0, borderRadius: '11px', background: 'var(--accent-primary)', color: 'var(--accent-contrast)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 800, fontSize: '0.95rem', boxShadow: 'var(--glow-effect)' }}>
               P2P
             </div>
-            <div style={{ overflow: 'hidden' }}>
-              <div style={{ fontWeight: 700, fontSize: '0.98rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                {safeSnapshot.networkName}
+            <div style={{ overflow: 'hidden', minWidth: 0, flex: 1 }}>
+              <div className="edu-marquee-wrap" title={safeSnapshot.networkName} style={{ fontWeight: 700, fontSize: '0.98rem' }}>
+                <span className="edu-marquee-text">{safeSnapshot.networkName}</span>
               </div>
               <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
                 <span style={{ width: '7px', height: '7px', borderRadius: '50%', background: peersCount > 0 ? '#10b981' : '#94a3b8' }} />
@@ -224,8 +225,8 @@ export function App(): React.ReactElement {
           <button type="button" onClick={handleCopyInvite} className="edu-btn edu-btn-primary" style={{ width: '100%', fontSize: '0.8rem', padding: '0.5rem' }}>
             {copied ? 'Код скопирован!' : 'Код приглашения в сеть'}
           </button>
-          <button type="button" onClick={() => void handleExportKey()} className="edu-btn edu-btn-secondary" style={{ width: '100%', fontSize: '0.76rem', padding: '0.4rem' }}>
-            Резервный ключ (Ed25519)
+          <button type="button" onClick={() => void handleLogout()} className="edu-btn edu-btn-secondary" style={{ width: '100%', fontSize: '0.76rem', padding: '0.4rem' }}>
+            Выйти из аккаунта (@{safeSnapshot.localUser?.login})
           </button>
         </div>
       </aside>

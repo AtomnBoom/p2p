@@ -86,35 +86,71 @@ function createWindow(): void {
     void mainWindow.loadURL('http://127.0.0.1:5173');
   }
 }
-ipcMain.handle('system:get-status', async (): Promise<SystemStatus> => {
+function getCurrentSystemStatus(): SystemStatus {
   const { store, p2p } = ensureCore();
   return {
     appVersion: app.getVersion(),
-    isInitialized: store.isNetworkInitialized(),
-    localPubKey: store.getLocalPubKey(),
+    isAuthenticated: store.isAuthenticated(),
+    hasNetwork: store.isNetworkInitialized(),
+    localPubKey: store.isAuthenticated() ? store.getLocalPubKey() : null,
+    localDevice: store.getLocalDevice(),
     connectedPeersCount: p2p.getStatus().peers.length,
   };
+}
+
+ipcMain.handle('system:get-status', async (): Promise<SystemStatus> => {
+  return getCurrentSystemStatus();
 });
 
 ipcMain.handle(
-  'network:create',
-  async (_event, networkName: string, profile: UserProfileData): Promise<NetworkSnapshot> => {
+  'auth:login',
+  async (_event, login: string, password: string): Promise<SystemStatus> => {
+    const { store } = ensureCore();
+    store.loginWithCredentials(login, password);
+    return getCurrentSystemStatus();
+  }
+);
+
+ipcMain.handle(
+  'auth:register',
+  async (
+    _event,
+    login: string,
+    password: string,
+    profile: UserProfileData
+  ): Promise<SystemStatus> => {
     const { store, p2p } = ensureCore();
-    const govState = store.createNewNetwork(networkName, profile);
+    store.registerAccount(login, password, profile);
+    p2p.broadcastState();
+    return getCurrentSystemStatus();
+  }
+);
+
+ipcMain.handle('auth:logout', async (): Promise<SystemStatus> => {
+  const { store } = ensureCore();
+  store.logoutAccount();
+  return getCurrentSystemStatus();
+});
+
+ipcMain.handle(
+  'network:attach-key',
+  async (_event, networkKey: string): Promise<NetworkSnapshot> => {
+    const { store, p2p } = ensureCore();
+    const govState = store.attachNetworkByKey(networkKey);
+    for (const ep of store.getBootstrapEndpoints()) {
+      const [h, p] = ep.split(':');
+      if (h && Number(p)) p2p.connectToPeer(h, Number(p));
+    }
     p2p.broadcastState();
     return buildSnapshot(store, govState);
   }
 );
 
 ipcMain.handle(
-  'network:join',
-  async (_event, inviteCode: string, profile: UserProfileData): Promise<NetworkSnapshot> => {
+  'network:create-initial',
+  async (_event, networkName: string): Promise<NetworkSnapshot> => {
     const { store, p2p } = ensureCore();
-    const govState = store.joinNetworkByInvite(inviteCode, profile);
-    for (const ep of store.getBootstrapEndpoints()) {
-      const [h, p] = ep.split(':');
-      if (h && Number(p)) p2p.connectToPeer(h, Number(p));
-    }
+    const govState = store.createInitialNetwork(networkName);
     p2p.broadcastState();
     return buildSnapshot(store, govState);
   }
@@ -370,25 +406,6 @@ ipcMain.handle(
   }
 );
 
-ipcMain.handle('auth:export-key', async (): Promise<string> => {
-  const { store } = ensureCore();
-  return store.exportKeyBackup();
-});
-
-ipcMain.handle(
-  'auth:import-key',
-  async (_event, backupBase64: string): Promise<NetworkSnapshot> => {
-    const { store, p2p } = ensureCore();
-    const govState = store.importKeyBackup(backupBase64);
-    for (const ep of store.getBootstrapEndpoints()) {
-      const [h, p] = ep.split(':');
-      if (h && Number(p)) p2p.connectToPeer(h, Number(p));
-    }
-    p2p.broadcastState();
-    return buildSnapshot(store, govState);
-  }
-);
-
 ipcMain.handle(
   'network:create-additional',
   async (_event, networkName: string): Promise<NetworkSnapshot> => {
@@ -416,6 +433,13 @@ ipcMain.handle(
 app.whenReady().then(() => {
   ensureCore();
   createWindow();
+});
+
+app.on('before-quit', () => {
+  if (stateStore && stateStore.isAuthenticated()) {
+    stateStore.logoutAccount(true);
+    p2pNode?.broadcastState();
+  }
 });
 
 app.on('window-all-closed', () => {

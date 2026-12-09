@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { NetworkSnapshot } from '@shared/types/ipc';
 import { UserAccount, UserProfileData } from '@shared/types/user';
+import { UserTelemetryModal } from './UserTelemetryModal';
 
 interface GovernancePanelProps {
   snapshot: NetworkSnapshot;
@@ -12,6 +13,7 @@ export function GovernancePanel({
   onUpdate,
 }: GovernancePanelProps): React.ReactElement {
   const [editingUser, setEditingUser] = useState<UserAccount | null>(null);
+  const [inspectingUser, setInspectingUser] = useState<UserAccount | null>(null);
   const [editForm, setEditForm] = useState<UserProfileData>({
     fullName: '',
     groupOrDepartment: '',
@@ -190,7 +192,11 @@ export function GovernancePanel({
                   gap: '1rem',
                 }}
               >
-                <div>
+                <div
+                  onClick={() => canManage && setInspectingUser(user)}
+                  style={{ cursor: canManage ? 'pointer' : 'default', flex: 1 }}
+                  title={canManage ? 'Нажмите, чтобы открыть историю устройств и IP-адресов' : undefined}
+                >
                   <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                     <strong>{user.profile.fullName}</strong>
                     {isSelf && <span style={{ fontSize: '0.75rem', color: '#2563eb' }}>(Вы)</span>}
@@ -225,10 +231,15 @@ export function GovernancePanel({
                       {user.role}
                     </span>
                   </div>
-                  <div style={{ fontSize: '0.85rem', color: '#475569', marginTop: '0.25rem' }}>
-                    {user.profile.rankOrPosition} • {user.profile.groupOrDepartment}
+                  <div style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', marginTop: '0.25rem' }}>
+                    @{user.login} • {user.profile.rankOrPosition} • {user.profile.groupOrDepartment}
                     {user.profile.additionalInfo ? ` • ${user.profile.additionalInfo}` : ''}
                   </div>
+                  {canManage && user.devices && user.devices.length > 0 && (
+                    <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)', marginTop: '0.2rem' }}>
+                      Устройство: <strong>{user.devices.at(0)?.hostname}</strong> • Локальный IP: <code>{user.devices.at(0)?.localIp}</code> (нажмите для деталей)
+                    </div>
+                  )}
 
                   {user.isVerified && user.role !== 'OWNER' && user.role !== 'ADMIN' && snapshot.subjects.length > 0 && canManage && (
                     <div style={{ marginTop: '0.5rem', display: 'flex', flexWrap: 'wrap', gap: '0.35rem', alignItems: 'center' }}>
@@ -454,6 +465,14 @@ export function GovernancePanel({
             </div>
           </form>
         </div>
+      )}
+
+      {inspectingUser && canManage && (
+        <UserTelemetryModal
+          user={inspectingUser}
+          allUsers={snapshot.users}
+          onClose={() => setInspectingUser(null)}
+        />
       )}
     </div>
   );

@@ -9,7 +9,7 @@ import {
   TestQuestion,
 } from './content';
 import { GovernanceEvent, SystemRole } from './governance';
-import { UserAccount, UserProfileData } from './user';
+import { DeviceTelemetry, UserAccount, UserProfileData } from './user';
 
 export interface PeerInfo {
   pubKey: string;
@@ -30,8 +30,10 @@ export interface P2PStatus {
 
 export interface SystemStatus {
   appVersion: string;
-  isInitialized: boolean;
-  localPubKey: string;
+  isAuthenticated: boolean;
+  hasNetwork: boolean;
+  localPubKey: string | null;
+  localDevice: DeviceTelemetry;
   connectedPeersCount: number;
 }
 
@@ -67,8 +69,15 @@ export interface NetworkSnapshot {
 
 export interface ElectronAPI {
   getSystemStatus: () => Promise<SystemStatus>;
-  createNetwork: (networkName: string, profile: UserProfileData) => Promise<NetworkSnapshot>;
-  joinNetwork: (inviteCode: string, profile: UserProfileData) => Promise<NetworkSnapshot>;
+  loginWithCredentials: (login: string, password: string) => Promise<SystemStatus>;
+  registerAccount: (
+    login: string,
+    password: string,
+    profile: UserProfileData
+  ) => Promise<SystemStatus>;
+  logoutAccount: () => Promise<SystemStatus>;
+  attachNetworkByKey: (networkKey: string) => Promise<NetworkSnapshot>;
+  createInitialNetwork: (networkName: string) => Promise<NetworkSnapshot>;
   getNetworkSnapshot: () => Promise<NetworkSnapshot | null>;
   verifyAndUpdateUser: (targetPubKey: string, updatedProfile: UserProfileData) => Promise<NetworkSnapshot>;
   setAdminStatus: (targetUserPubKey: string, action: 'GRANT' | 'REVOKE') => Promise<NetworkSnapshot>;
@@ -83,8 +92,6 @@ export interface ElectronAPI {
   simulateIncomingUser: (profile: UserProfileData) => Promise<NetworkSnapshot>;
   connectToPeer: (host: string, port: number) => Promise<NetworkSnapshot>;
   spawnSecondInstance: () => Promise<void>;
-
-  // Учебные пособия, PDF-книга и премодерация (Этап 4)
   pickPdfBook: () => Promise<AttachmentMeta | null>;
   pickAndAttachFiles: () => Promise<AttachmentMeta[]>;
   readAttachmentBase64: (attachment: AttachmentMeta) => Promise<string | null>;
@@ -102,8 +109,6 @@ export interface ElectronAPI {
     decision: 'APPROVED' | 'REJECTED',
     comment?: string
   ) => Promise<NetworkSnapshot>;
-
-  // Тесты для самопроверки (Этап 5)
   pickQuestionImage: () => Promise<AttachmentMeta | null>;
   saveTestOrProposal: (payload: {
     materialId: string;
@@ -119,8 +124,6 @@ export interface ElectronAPI {
     score: number,
     total: number
   ) => Promise<NetworkSnapshot>;
-  exportKeyBackup: () => Promise<string>;
-  importKeyBackup: (backupBase64: string) => Promise<NetworkSnapshot>;
   createAdditionalNetwork: (networkName: string) => Promise<NetworkSnapshot>;
   switchActiveNetwork: (networkId: string) => Promise<NetworkSnapshot>;
 }

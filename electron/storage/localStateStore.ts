@@ -1,4 +1,4 @@
-import { app } from 'electron';
+import { app, safeStorage } from 'electron';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
@@ -13,9 +13,21 @@ import {
   TestQuestion,
 } from '../../shared/types/content';
 import { GovernanceEvent, MAX_OWNERS, SystemRole } from '../../shared/types/governance';
-import { UserAccount, UserProfileData } from '../../shared/types/user';
-import { generateKeyPair, generateNetworkSecret, KeyPair, sha256Hex, signData } from '../crypto/keys';
+import { DeviceTelemetry, LoginSessionRecord, UserAccount, UserProfileData } from '../../shared/types/user';
+import {
+  createPasswordCredentials,
+  decryptPacket,
+  encryptPacket,
+  generateKeyPair,
+  generateNetworkSecret,
+  protectPrivateKeyWithPassword,
+  sha256Hex,
+  signData,
+  unlockPrivateKeyWithPassword,
+} from '../crypto/keys';
 import { computeGovernanceState, GovernanceState } from '../core/governanceEngine';
+import { execFile } from 'child_process';
+import { collectLocalDeviceTelemetry, refreshHardwareAndIp } from '../core/deviceInfo';
 
 export interface TestResultSummary {
   bestScore: number;
@@ -38,12 +50,12 @@ export interface SavedNetworkSlot {
   auditLogs: AuditLogEntry[];
 }
 
-interface PersistedStorage {
-  keyPair: KeyPair;
+interface PersistedVault {
   networkId: string | null;
   networkName: string | null;
   networkSecret: string | null;
   bootstrapEndpoints: string[];
+  rememberedSession: ActiveSession | null;
   users: UserAccount[];
   subjects: Subject[];
   materials: StudyMaterial[];
@@ -53,53 +65,109 @@ interface PersistedStorage {
   testResults: Record<string, TestResultSummary>;
   governanceEvents: GovernanceEvent[];
   auditLogs: AuditLogEntry[];
-  extraNetworks?: SavedNetworkSlot[];
+  extraNetworks: SavedNetworkSlot[];
+}
+
+interface ActiveSession {
+  pubKey: string;
+  privateKeyHex: string;
+  login: string;
+  sessionRecordId: string;
 }
 
 export class LocalStateStore {
-  private readonly filePath: string;
+  private readonly vaultPath: string;
   private readonly attachmentsDir: string;
-  private data: PersistedStorage;
+  private data: PersistedVault;
+  private session: ActiveSession | null = null;
+  private readonly localDevice: DeviceTelemetry;
 
   constructor() {
-    const userDataDir = app.getPath('userData');
-    this.filePath = path.join(userDataDir, 'p2p-edu-state.json');
-    this.attachmentsDir = path.join(userDataDir, 'attachments');
+    refreshHardwareAndIp();
+    const hiddenRoot = path.join(app.getPath('userData'), '.sys_vault');
+    if (!fs.existsSync(hiddenRoot)) {
+      fs.mkdirSync(hiddenRoot, { recursive: true });
+      if (process.platform === 'win32') {
+        execFile('attrib', ['+h', '+s', hiddenRoot], () => {});
+      }
+    }
+    this.vaultPath = path.join(hiddenRoot, 'vault.bin');
+    this.attachmentsDir = path.join(hiddenRoot, 'blobs');
     if (!fs.existsSync(this.attachmentsDir)) {
       fs.mkdirSync(this.attachmentsDir, { recursive: true });
     }
-    this.data = this.loadFromDisk();
+    this.localDevice = collectLocalDeviceTelemetry();
+    this.data = this.loadVaultFromDisk();
   }
 
-  private loadFromDisk(): PersistedStorage {
-    if (fs.existsSync(this.filePath)) {
-      const raw = fs.readFileSync(this.filePath, 'utf-8');
-      const parsed = JSON.parse(raw) as Partial<PersistedStorage>;
-      return {
-        keyPair: parsed.keyPair ?? generateKeyPair(),
-        networkId: parsed.networkId ?? null,
-        networkName: parsed.networkName ?? null,
-        networkSecret: parsed.networkSecret ?? null,
-        bootstrapEndpoints: parsed.bootstrapEndpoints ?? [],
-        users: parsed.users ?? [],
-        subjects: parsed.subjects ?? [],
-        materials: parsed.materials ?? [],
-        proposals: parsed.proposals ?? [],
-        tests: parsed.tests ?? [],
-        testProposals: parsed.testProposals ?? [],
-        testResults: parsed.testResults ?? {},
-        governanceEvents: parsed.governanceEvents ?? [],
-        auditLogs: parsed.auditLogs ?? [],
-        extraNetworks: parsed.extraNetworks ?? [],
-      };
+  private getMachineFallbackSecret(): string {
+    return sha256Hex(`P2P-EDU-VAULT|${this.localDevice.hostname}|${this.localDevice.osUser}|${this.localDevice.cpuModel}`);
+  }
+
+  private loadVaultFromDisk(): PersistedVault {
+    if (fs.existsSync(this.vaultPath)) {
+      try {
+        const rawBuf = fs.readFileSync(this.vaultPath);
+        let jsonStr: string | null = null;
+        if (safeStorage.isEncryptionAvailable()) {
+          jsonStr = safeStorage.decryptString(rawBuf);
+        } else {
+          jsonStr = decryptPacket(rawBuf.toString('utf-8'), this.getMachineFallbackSecret());
+        }
+        if (!jsonStr) throw new Error('Vault decryption failed');
+
+        const parsed = JSON.parse(jsonStr) as Partial<PersistedVault>;
+        const loaded: PersistedVault = {
+          networkId: parsed.networkId ?? null,
+          networkName: parsed.networkName ?? null,
+          networkSecret: parsed.networkSecret ?? null,
+          bootstrapEndpoints: parsed.bootstrapEndpoints ?? [],
+          rememberedSession: parsed.rememberedSession ?? null,
+          users: parsed.users ?? [],
+          subjects: parsed.subjects ?? [],
+          materials: parsed.materials ?? [],
+          proposals: parsed.proposals ?? [],
+          tests: parsed.tests ?? [],
+          testProposals: parsed.testProposals ?? [],
+          testResults: parsed.testResults ?? {},
+          governanceEvents: parsed.governanceEvents ?? [],
+          auditLogs: parsed.auditLogs ?? [],
+          extraNetworks: parsed.extraNetworks ?? [],
+        };
+
+        // Очищаем устаревшие дубли текущего устройства, оставшиеся до введения HWID
+        for (const u of loaded.users) {
+          if (u.devices && u.devices.length > 1) {
+            const head = u.devices.at(0);
+            u.devices = [
+              ...(head ? [head] : []),
+              ...u.devices.slice(1).filter((d) => Boolean(d.osEdition) && d.hostname !== head?.hostname),
+            ];
+          }
+        }
+
+        if (loaded.rememberedSession) {
+          const user = loaded.users.find((u) => u.pubKey === loaded.rememberedSession?.pubKey);
+          if (user) {
+            this.data = loaded;
+            const newSid = this.recordNewLoginSession(user);
+            this.session = { ...loaded.rememberedSession, sessionRecordId: newSid };
+            loaded.rememberedSession = this.session;
+            this.saveVaultToDisk(loaded);
+          }
+        }
+        return loaded;
+      } catch {
+        // Если файл повреждён или перенесён с чужого ПК — инициализируем пустой контейнер
+      }
     }
 
-    const initial: PersistedStorage = {
-      keyPair: generateKeyPair(),
+    const initial: PersistedVault = {
       networkId: null,
       networkName: null,
       networkSecret: null,
       bootstrapEndpoints: [],
+      rememberedSession: null,
       users: [],
       subjects: [],
       materials: [],
@@ -111,20 +179,25 @@ export class LocalStateStore {
       auditLogs: [],
       extraNetworks: [],
     };
-
-    this.saveToDisk(initial);
+    this.saveVaultToDisk(initial);
     return initial;
   }
-
-  private saveToDisk(state: PersistedStorage): void {
-    fs.writeFileSync(this.filePath, JSON.stringify(state, null, 2), 'utf-8');
+  private saveVaultToDisk(state: PersistedVault): void {
+    const jsonStr = JSON.stringify(state);
+    if (safeStorage.isEncryptionAvailable()) {
+      const encryptedBuf = safeStorage.encryptString(jsonStr);
+      fs.writeFileSync(this.vaultPath, encryptedBuf);
+    } else {
+      const cipherText = encryptPacket(jsonStr, this.getMachineFallbackSecret());
+      fs.writeFileSync(this.vaultPath, cipherText, 'utf-8');
+    }
   }
 
   private appendAuditLog(action: AuditActionType, targetId: string, details: string): void {
     const entry: AuditLogEntry = {
       id: crypto.randomUUID(),
       timestamp: Date.now(),
-      actorPubKey: this.data.keyPair.publicKeyHex,
+      actorPubKey: this.session?.pubKey ?? 'SYSTEM',
       action,
       targetId,
       details,
@@ -132,105 +205,260 @@ export class LocalStateStore {
     this.data.auditLogs.unshift(entry);
   }
 
+  private recordNewLoginSession(user: UserAccount): string {
+    const loginTime = Date.now();
+    const fresh = { ...collectLocalDeviceTelemetry(), lastLoginAt: loginTime };
+    const history: LoginSessionRecord[] = user.loginHistory ?? [];
+
+    const prevOpen = history.find((s) => s.endedAt === null);
+    if (prevOpen) {
+      prevOpen.endedAt = loginTime;
+    }
+
+    const sessionId = crypto.randomUUID();
+    history.unshift({
+      id: sessionId,
+      deviceId: fresh.deviceId,
+      hostname: fresh.hostname,
+      platform: fresh.osEdition,
+      cpuModel: fresh.cpuModel,
+      totalRamGb: fresh.totalRamGb,
+      localIp: fresh.localIp,
+      publicIp: fresh.publicIp,
+      startedAt: loginTime,
+      endedAt: null,
+    });
+    user.loginHistory = history;
+
+    const devices = user.devices ?? [];
+    const filtered = devices.filter((d) => d.deviceId !== fresh.deviceId);
+    user.devices = [fresh, ...filtered];
+
+    // Через 5 сек обновляем аппаратные поля (HWID/Windows/BIOS/GPU/RAM/STUN) по стабильному HWID, не создавая дубль
+    setTimeout(() => {
+      const updatedHw = collectLocalDeviceTelemetry();
+      const devicesList = user.devices ?? [];
+      const currentEntry = devicesList.at(0);
+      if (currentEntry) {
+        Object.assign(currentEntry, { ...updatedHw, lastLoginAt: loginTime });
+        user.devices = [
+          currentEntry,
+          ...devicesList.slice(1).filter(
+            (d) => d.deviceId !== updatedHw.deviceId && !(d.hostname === updatedHw.hostname && d.cpuModel === updatedHw.cpuModel)
+          ),
+        ];
+      }
+      const targetSess = user.loginHistory?.find((s) => s.id === sessionId);
+      if (targetSess) {
+        targetSess.deviceId = updatedHw.deviceId;
+        targetSess.platform = `${updatedHw.osEdition} (${updatedHw.osBuild})`;
+        targetSess.publicIp = updatedHw.publicIp;
+      }
+      this.saveVaultToDisk(this.data);
+    }, 5000);
+
+    return sessionId;
+  }
+
+  public getLocalDevice(): DeviceTelemetry {
+    return this.localDevice;
+  }
+
+  public isAuthenticated(): boolean {
+    return this.session !== null;
+  }
+
   public getLocalPubKey(): string {
-    return this.data.keyPair.publicKeyHex;
+    return this.session?.pubKey ?? '';
   }
 
   public isNetworkInitialized(): boolean {
-    return this.data.networkId !== null && this.data.networkName !== null;
+    return this.session !== null && this.data.networkId !== null && this.data.networkName !== null;
   }
 
-  public getSubjects(): Subject[] {
-    return this.data.subjects;
-  }
+  public getSubjects(): Subject[] { return this.data.subjects; }
+  public getMaterials(): StudyMaterial[] { return this.data.materials; }
+  public getProposals(): MaterialProposal[] { return this.data.proposals; }
+  public getTests(): MaterialTest[] { return this.data.tests; }
+  public getTestProposals(): TestProposal[] { return this.data.testProposals; }
+  public getTestResults(): Record<string, TestResultSummary> { return this.data.testResults ?? {}; }
+  public getAuditLogs(): AuditLogEntry[] { return this.data.auditLogs; }
+  public getBootstrapEndpoints(): string[] { return this.data.bootstrapEndpoints ?? []; }
+  public getNetworkSecret(): string | null { return this.data.networkSecret ?? null; }
 
-  public getMaterials(): StudyMaterial[] {
-    return this.data.materials;
-  }
+  public registerAccount(
+    login: string,
+    password: string,
+    profile: UserProfileData
+  ): ActiveSession {
+    const normalizedLogin = login.trim().toLowerCase();
+    if (normalizedLogin.length < 3 || password.length < 4) {
+      throw new Error('Логин должен быть от 3 символов, а пароль — от 4 символов');
+    }
 
-  public getProposals(): MaterialProposal[] {
-    return this.data.proposals;
-  }
+    const exists = this.data.users.some((u) => u.login.toLowerCase() === normalizedLogin);
+    if (exists) {
+      throw new Error('Пользователь с таким логином уже существует');
+    }
 
-  public getTests(): MaterialTest[] {
-    return this.data.tests;
-  }
-
-  public getTestProposals(): TestProposal[] {
-    return this.data.testProposals;
-  }
-
-  public getTestResults(): Record<string, TestResultSummary> {
-    return this.data.testResults ?? {};
-  }
-
-  public getAuditLogs(): AuditLogEntry[] {
-    return this.data.auditLogs;
-  }
-
-  public getAttachmentsDir(): string {
-    return this.attachmentsDir;
-  }
-
-  public getBootstrapEndpoints(): string[] {
-    return this.data.bootstrapEndpoints ?? [];
-  }
-
-  public getNetworkSecret(): string | null {
-    return this.data.networkSecret ?? null;
-  }
-
-  public createNewNetwork(networkName: string, ownerProfile: UserProfileData): GovernanceState {
-    const networkId = crypto.randomUUID();
-    const pubKey = this.data.keyPair.publicKeyHex;
+    const keys = generateKeyPair();
+    const creds = createPasswordCredentials(password);
+    const encryptedPriv = protectPrivateKeyWithPassword(keys.privateKeyHex, creds.encryptionKeyHex);
     const now = Date.now();
 
-    const ownerAccount: UserAccount = {
-      pubKey,
-      role: 'OWNER',
-      profile: ownerProfile,
-      isVerified: true,
-      verifiedByPubKey: pubKey,
+    const newUser: UserAccount = {
+      pubKey: keys.publicKeyHex,
+      login: normalizedLogin,
+      passwordSalt: creds.saltHex,
+      passwordHash: creds.hashHex,
+      encryptedPrivateKey: encryptedPriv,
+      role: 'PENDING',
+      profile,
+      devices: [],
+      loginHistory: [],
+      isVerified: false,
+      verifiedByPubKey: null,
       assignedSubjectIds: [],
       createdAt: now,
       updatedAt: now,
     };
 
+    const sessionRecordId = this.recordNewLoginSession(newUser);
+    this.data.users.push(newUser);
+    this.session = {
+      pubKey: keys.publicKeyHex,
+      privateKeyHex: keys.privateKeyHex,
+      login: normalizedLogin,
+      sessionRecordId,
+    };
+    this.data.rememberedSession = this.session;
+    this.appendAuditLog('USER_REGISTERED', keys.publicKeyHex, `Создана учётная запись: ${profile.fullName} (@${normalizedLogin})`);
+    this.saveVaultToDisk(this.data);
+    return this.session;
+  }
+
+  public loginWithCredentials(login: string, password: string): ActiveSession {
+    const normalizedLogin = login.trim().toLowerCase();
+    const user = this.data.users.find((u) => u.login.toLowerCase() === normalizedLogin);
+    if (!user) {
+      throw new Error('Неверный логин или пароль (если вы заходите с нового ПК, сначала подключитесь к сети)');
+    }
+
+    const decryptedPrivKey = unlockPrivateKeyWithPassword(
+      user.encryptedPrivateKey,
+      password,
+      user.passwordSalt,
+      user.passwordHash
+    );
+    if (!decryptedPrivKey) {
+      throw new Error('Неверный логин или пароль');
+    }
+
+    const sessionRecordId = this.recordNewLoginSession(user);
+    user.updatedAt = Date.now();
+    this.session = {
+      pubKey: user.pubKey,
+      privateKeyHex: decryptedPrivKey,
+      login: user.login,
+      sessionRecordId,
+    };
+    this.data.rememberedSession = this.session;
+    this.saveVaultToDisk(this.data);
+    return this.session;
+  }
+
+  public logoutAccount(keepRemembered = false): void {
+    if (this.session) {
+      const user = this.data.users.find((u) => u.pubKey === this.session?.pubKey);
+      const rec = user?.loginHistory?.find((s) => s.id === this.session?.sessionRecordId);
+      if (rec && rec.endedAt === null) {
+        rec.endedAt = Date.now();
+        if (user) user.updatedAt = Date.now();
+      }
+    }
+    if (!keepRemembered) {
+      this.data.rememberedSession = null;
+    }
+    this.saveVaultToDisk(this.data);
+    this.session = null;
+  }
+
+  private requireSession(): ActiveSession {
+    if (!this.session) {
+      throw new Error('Требуется авторизация в системе');
+    }
+    return this.session;
+  }
+  public createInitialNetwork(networkName: string): GovernanceState {
+    const sess = this.requireSession();
+    const currentUser = this.data.users.find((u) => u.pubKey === sess.pubKey);
+    if (!currentUser) throw new Error('Учётная запись не найдена');
+
+    const networkId = crypto.randomUUID();
+    const now = Date.now();
+
+    currentUser.role = 'OWNER';
+    currentUser.isVerified = true;
+    currentUser.verifiedByPubKey = sess.pubKey;
+    currentUser.updatedAt = now;
+
     const unsignedGenesis = {
       id: crypto.randomUUID(),
       type: 'GENESIS_OWNER' as const,
-      targetPubKey: pubKey,
+      targetPubKey: sess.pubKey,
       timestamp: now,
       prevGovernanceHash: sha256Hex(networkId),
     };
-
-    const signature = signData(unsignedGenesis, this.data.keyPair.privateKeyHex);
-    const genesisEvent: GovernanceEvent = {
-      ...unsignedGenesis,
-      signature,
-    };
+    const signature = signData(unsignedGenesis, sess.privateKeyHex);
 
     this.data.networkId = networkId;
-    this.data.networkName = networkName;
+    this.data.networkName = networkName.trim();
     this.data.networkSecret = generateNetworkSecret();
-    this.data.users = [ownerAccount];
+    this.data.users = [currentUser];
     this.data.subjects = [];
     this.data.materials = [];
     this.data.proposals = [];
     this.data.tests = [];
     this.data.testProposals = [];
     this.data.testResults = {};
-    this.data.governanceEvents = [genesisEvent];
+    this.data.governanceEvents = [{ ...unsignedGenesis, signature }];
     this.data.auditLogs = [];
-    this.appendAuditLog('NETWORK_CREATED', networkId, `Создана сеть «${networkName}»`);
-    this.saveToDisk(this.data);
-
+    this.appendAuditLog('NETWORK_CREATED', networkId, `Создана сеть «${this.data.networkName}»`);
+    this.saveVaultToDisk(this.data);
     return this.getGovernanceState();
+  }
+
+  public attachNetworkByKey(networkKey: string): GovernanceState {
+    const decoded = JSON.parse(Buffer.from(networkKey.trim(), 'base64').toString('utf-8')) as {
+      networkId: string;
+      networkName: string;
+      networkSecret?: string | null;
+      endpoints?: string[];
+    };
+    if (!decoded.networkId || !decoded.networkName) {
+      throw new Error('Некорректный ключ подключения к сети');
+    }
+
+    this.data.networkId = decoded.networkId;
+    this.data.networkName = decoded.networkName;
+    this.data.networkSecret = decoded.networkSecret ?? null;
+    this.data.bootstrapEndpoints = decoded.endpoints ?? [];
+    this.saveVaultToDisk(this.data);
+
+    if (this.session) {
+      return this.getGovernanceState();
+    }
+    return computeGovernanceState(
+      this.data.networkId,
+      this.data.networkName,
+      this.data.users,
+      this.data.governanceEvents
+    );
   }
 
   public getGovernanceState(): GovernanceState {
     if (!this.data.networkId || !this.data.networkName) {
-      throw new Error('Сеть ещё не инициализирована');
+      throw new Error('Сеть ещё не подключена');
     }
     return computeGovernanceState(
       this.data.networkId,
@@ -251,62 +479,24 @@ export class LocalStateStore {
       networkId: this.data.networkId,
       networkName: this.data.networkName,
       networkSecret: this.data.networkSecret,
-      genesisPubKey: this.data.keyPair.publicKeyHex,
       endpoints: mergedEndpoints,
     });
     return Buffer.from(payload, 'utf-8').toString('base64');
   }
 
-  public joinNetworkByInvite(inviteCode: string, profile: UserProfileData): GovernanceState {
-    const decoded = JSON.parse(Buffer.from(inviteCode.trim(), 'base64').toString('utf-8')) as {
-      networkId: string;
-      networkName: string;
-      networkSecret?: string | null;
-      genesisPubKey: string;
-      endpoints?: string[];
-    };
-    this.data.networkSecret = decoded.networkSecret ?? null;
-    this.data.bootstrapEndpoints = decoded.endpoints ?? [];
-    const pubKey = this.data.keyPair.publicKeyHex;
-    const now = Date.now();
-
-    const studentAccount: UserAccount = {
-      pubKey,
-      role: 'PENDING',
-      profile,
-      isVerified: false,
-      verifiedByPubKey: null,
-      assignedSubjectIds: [],
-      createdAt: now,
-      updatedAt: now,
-    };
-
-    this.data.networkId = decoded.networkId;
-    this.data.networkName = decoded.networkName;
-    this.data.users = [studentAccount];
-    this.data.subjects = [];
-    this.data.governanceEvents = [];
-    this.data.auditLogs = [];
-    this.appendAuditLog('USER_REGISTERED', pubKey, `Заявка на вступление от ${profile.fullName}`);
-    this.saveToDisk(this.data);
-
-    return this.getGovernanceState();
-  }
-
   private assertCanManageUsers(): GovernanceState {
+    const sess = this.requireSession();
     const state = this.getGovernanceState();
-    const myPubKey = this.getLocalPubKey();
-    const isPrivileged = state.owners.includes(myPubKey) || state.admins.includes(myPubKey);
-    if (!isPrivileged) {
+    if (!state.owners.includes(sess.pubKey) && !state.admins.includes(sess.pubKey)) {
       throw new Error('Недостаточно прав: требуется роль Владельца или Администратора');
     }
     return state;
   }
 
   private assertIsOwner(): GovernanceState {
+    const sess = this.requireSession();
     const state = this.getGovernanceState();
-    const myPubKey = this.getLocalPubKey();
-    if (!state.owners.includes(myPubKey)) {
+    if (!state.owners.includes(sess.pubKey)) {
       throw new Error('Недостаточно прав: операция доступна только Владельцу сети');
     }
     return state;
@@ -315,114 +505,71 @@ export class LocalStateStore {
   public verifyAndUpdateUser(targetPubKey: string, updatedProfile: UserProfileData): GovernanceState {
     this.assertCanManageUsers();
     const user = this.data.users.find((u) => u.pubKey === targetPubKey);
-    if (!user) {
-      throw new Error('Пользователь не найден');
-    }
-
+    if (!user) throw new Error('Пользователь не найден');
     user.profile = updatedProfile;
     user.isVerified = true;
     user.verifiedByPubKey = this.getLocalPubKey();
     user.updatedAt = Date.now();
-
-    this.appendAuditLog(
-      'USER_VERIFIED',
-      targetPubKey,
-      `Подтверждена и обновлена анкета: ${updatedProfile.fullName}`
-    );
-    this.saveToDisk(this.data);
+    this.appendAuditLog('USER_VERIFIED', targetPubKey, `Подтверждена анкета: ${updatedProfile.fullName}`);
+    this.saveVaultToDisk(this.data);
     return this.getGovernanceState();
   }
 
   public setAdminStatus(targetUserPubKey: string, action: 'GRANT' | 'REVOKE'): GovernanceState {
+    const sess = this.requireSession();
     const state = this.assertIsOwner();
     const targetUser = state.users[targetUserPubKey];
-    if (!targetUser || !targetUser.isVerified) {
-      throw new Error('Пользователь должен быть сначала подтверждён');
-    }
+    if (!targetUser || !targetUser.isVerified) throw new Error('Пользователь не подтверждён');
 
     const unsigned = {
       id: crypto.randomUUID(),
       type: 'SET_ADMIN_STATUS' as const,
-      issuerPubKey: this.getLocalPubKey(),
+      issuerPubKey: sess.pubKey,
       targetUserPubKey,
       action,
       timestamp: Date.now(),
       prevGovernanceHash: state.currentHash,
     };
-
-    const signature = signData(unsigned, this.data.keyPair.privateKeyHex);
-    this.data.governanceEvents.push({ ...unsigned, signature });
-
-    this.appendAuditLog(
-      'ROLE_CHANGED',
-      targetUserPubKey,
-      action === 'GRANT'
-        ? `Назначен Администратор: ${targetUser.profile.fullName}`
-        : `Сняты права Администратора: ${targetUser.profile.fullName}`
-    );
-    this.saveToDisk(this.data);
+    this.data.governanceEvents.push({ ...unsigned, signature: signData(unsigned, sess.privateKeyHex) });
+    this.appendAuditLog('ROLE_CHANGED', targetUserPubKey, `${action === 'GRANT' ? 'Назначен' : 'Снят'} Админ: ${targetUser.profile.fullName}`);
+    this.saveVaultToDisk(this.data);
     return this.getGovernanceState();
   }
 
   public grantCoOwner(targetAdminPubKey: string): GovernanceState {
+    const sess = this.requireSession();
     const state = this.assertIsOwner();
-    if (state.owners.length >= MAX_OWNERS) {
-      throw new Error(`Достигнут предел владельцев (${MAX_OWNERS}). Доступна только передача прав.`);
-    }
-    if (!state.admins.includes(targetAdminPubKey)) {
-      throw new Error('Совладельцем можно назначить только действующего Администратора');
-    }
-
-    const targetUser = state.users[targetAdminPubKey];
+    if (state.owners.length >= MAX_OWNERS) throw new Error(`Достигнут лимит владельцев (${MAX_OWNERS})`);
     const unsigned = {
       id: crypto.randomUUID(),
       type: 'GRANT_OWNER' as const,
-      issuerPubKey: this.getLocalPubKey(),
+      issuerPubKey: sess.pubKey,
       targetAdminPubKey,
       timestamp: Date.now(),
       prevGovernanceHash: state.currentHash,
     };
-
-    const signature = signData(unsigned, this.data.keyPair.privateKeyHex);
-    this.data.governanceEvents.push({ ...unsigned, signature });
-
-    this.appendAuditLog(
-      'ROLE_CHANGED',
-      targetAdminPubKey,
-      `Назначен равный совладелец: ${targetUser?.profile.fullName ?? targetAdminPubKey}`
-    );
-    this.saveToDisk(this.data);
+    this.data.governanceEvents.push({ ...unsigned, signature: signData(unsigned, sess.privateKeyHex) });
+    this.appendAuditLog('ROLE_CHANGED', targetAdminPubKey, `Назначен совладелец: ${targetAdminPubKey.slice(0, 10)}`);
+    this.saveVaultToDisk(this.data);
     return this.getGovernanceState();
   }
 
   public transferOwnership(targetAdminPubKey: string): GovernanceState {
+    const sess = this.requireSession();
     const state = this.assertIsOwner();
-    if (!state.admins.includes(targetAdminPubKey)) {
-      throw new Error('Передать права владельца можно только действующему Администратору');
-    }
-
-    const targetUser = state.users[targetAdminPubKey];
     const unsigned = {
       id: crypto.randomUUID(),
       type: 'TRANSFER_OWNER' as const,
-      issuerPubKey: this.getLocalPubKey(),
+      issuerPubKey: sess.pubKey,
       targetAdminPubKey,
       timestamp: Date.now(),
       prevGovernanceHash: state.currentHash,
     };
-
-    const signature = signData(unsigned, this.data.keyPair.privateKeyHex);
-    this.data.governanceEvents.push({ ...unsigned, signature });
-
-    this.appendAuditLog(
-      'ROLE_CHANGED',
-      targetAdminPubKey,
-      `Переданы права владельца пользователю ${targetUser?.profile.fullName ?? targetAdminPubKey} (текущий владелец понижен до Админа)`
-    );
-    this.saveToDisk(this.data);
+    this.data.governanceEvents.push({ ...unsigned, signature: signData(unsigned, sess.privateKeyHex) });
+    this.appendAuditLog('ROLE_CHANGED', targetAdminPubKey, `Переданы права владельца: ${targetAdminPubKey.slice(0, 10)}`);
+    this.saveVaultToDisk(this.data);
     return this.getGovernanceState();
   }
-
   public createSubject(title: string, description: string): GovernanceState {
     this.assertCanManageUsers();
     const subject: Subject = {
@@ -433,68 +580,50 @@ export class LocalStateStore {
       createdAt: Date.now(),
     };
     this.data.subjects.push(subject);
-    this.appendAuditLog('MATERIAL_PUBLISHED', subject.id, `Создан учебный предмет «${subject.title}»`);
-    this.saveToDisk(this.data);
+    this.appendAuditLog('MATERIAL_PUBLISHED', subject.id, `Создан предмет «${subject.title}»`);
+    this.saveVaultToDisk(this.data);
     return this.getGovernanceState();
   }
 
-  public assignTeacherSubject(
-    targetUserPubKey: string,
-    subjectId: string,
-    action: 'ASSIGN' | 'REMOVE'
-  ): GovernanceState {
+  public assignTeacherSubject(targetUserPubKey: string, subjectId: string, action: 'ASSIGN' | 'REMOVE'): GovernanceState {
+    const sess = this.requireSession();
     const state = this.assertCanManageUsers();
-    const targetUser = state.users[targetUserPubKey];
-    const subject = this.data.subjects.find((s) => s.id === subjectId);
-    if (!targetUser || !subject) {
-      throw new Error('Пользователь или предмет не найден');
-    }
-
     const unsigned = {
       id: crypto.randomUUID(),
       type: 'ASSIGN_TEACHER_SUBJECT' as const,
-      issuerPubKey: this.getLocalPubKey(),
+      issuerPubKey: sess.pubKey,
       targetUserPubKey,
       subjectId,
       action,
       timestamp: Date.now(),
       prevGovernanceHash: state.currentHash,
     };
-
-    const signature = signData(unsigned, this.data.keyPair.privateKeyHex);
-    this.data.governanceEvents.push({ ...unsigned, signature });
-
-    this.appendAuditLog(
-      'ROLE_CHANGED',
-      targetUserPubKey,
-      action === 'ASSIGN'
-        ? `Преподаватель ${targetUser.profile.fullName} закреплён за предметом «${subject.title}»`
-        : `Преподаватель ${targetUser.profile.fullName} откреплён от предмета «${subject.title}»`
-    );
-    this.saveToDisk(this.data);
+    this.data.governanceEvents.push({ ...unsigned, signature: signData(unsigned, sess.privateKeyHex) });
+    this.appendAuditLog('ROLE_CHANGED', targetUserPubKey, `Изменена привязка к предмету (${action})`);
+    this.saveVaultToDisk(this.data);
     return this.getGovernanceState();
   }
 
   public simulateIncomingUser(profile: UserProfileData): GovernanceState {
-    const fakeKeys = generateKeyPair();
+    const keys = generateKeyPair();
+    const creds = createPasswordCredentials('1234');
     const now = Date.now();
-    const newUser: UserAccount = {
-      pubKey: fakeKeys.publicKeyHex,
+    this.data.users.push({
+      pubKey: keys.publicKeyHex,
+      login: `cadet_${now % 10000}`,
+      passwordSalt: creds.saltHex,
+      passwordHash: creds.hashHex,
+      encryptedPrivateKey: protectPrivateKeyWithPassword(keys.privateKeyHex, creds.encryptionKeyHex),
       role: 'PENDING',
       profile,
+      devices: [collectLocalDeviceTelemetry()],
       isVerified: false,
       verifiedByPubKey: null,
       assignedSubjectIds: [],
       createdAt: now,
       updatedAt: now,
-    };
-    this.data.users.push(newUser);
-    this.appendAuditLog(
-      'USER_REGISTERED',
-      fakeKeys.publicKeyHex,
-      `Поступила заявка в сеть от ${profile.fullName}`
-    );
-    this.saveToDisk(this.data);
+    });
+    this.saveVaultToDisk(this.data);
     return this.getGovernanceState();
   }
 
@@ -509,24 +638,15 @@ export class LocalStateStore {
     const state = this.getGovernanceState();
     const myPubKey = this.getLocalPubKey();
     const me = state.users[myPubKey];
-    if (!me || !me.isVerified) {
-      throw new Error('Ваша учётная запись ещё не подтверждена');
-    }
-
+    if (!me || !me.isVerified) throw new Error('Учётная запись не подтверждена');
     const isOwner = state.owners.includes(myPubKey);
     const isAdmin = state.admins.includes(myPubKey);
-    const isSubjectTeacher =
-      me.role === 'TEACHER' && me.assignedSubjectIds.includes(payload.subjectId);
-
-    if (!isOwner && !isAdmin && !isSubjectTeacher) {
-      throw new Error('Редактировать материалы может только преподаватель этого предмета');
-    }
+    const isTeacher = me.role === 'TEACHER' && me.assignedSubjectIds.includes(payload.subjectId);
+    if (!isOwner && !isAdmin && !isTeacher) throw new Error('Нет прав на редактирование этого предмета');
 
     const now = Date.now();
-
-    // Админ (не являющийся Владельцем) создаёт запрос на премодерацию
     if (isAdmin && !isOwner) {
-      const proposal: MaterialProposal = {
+      this.data.proposals.unshift({
         id: crypto.randomUUID(),
         materialId: payload.materialId,
         subjectId: payload.subjectId,
@@ -539,30 +659,24 @@ export class LocalStateStore {
         reviewedByOwnerPubKey: null,
         createdAt: now,
         reviewedAt: null,
-      };
-      this.data.proposals.unshift(proposal);
-      this.appendAuditLog(
-        'PROPOSAL_CREATED',
-        proposal.id,
-        `Администратор создал запрос на публикацию/правку пособия «${proposal.proposedTitle}»`
-      );
-      this.saveToDisk(this.data);
+      });
+      this.saveVaultToDisk(this.data);
       return state;
     }
 
-    // Преподаватель своего предмета или Владелец публикует напрямую
     if (payload.materialId) {
       const existing = this.data.materials.find((m) => m.id === payload.materialId);
-      if (!existing) throw new Error('Редактируемое пособие не найдено');
-      existing.title = payload.title.trim();
-      existing.contentMarkdown = payload.contentMarkdown;
-      existing.bookPdf = payload.bookPdf;
-      existing.attachments = payload.attachments;
-      existing.lastModifiedByPubKey = myPubKey;
-      existing.updatedAt = now;
-      this.appendAuditLog('MATERIAL_PUBLISHED', existing.id, `Обновлено пособие «${existing.title}»`);
+      if (!existing) throw new Error('Пособие не найдено');
+      Object.assign(existing, {
+        title: payload.title.trim(),
+        contentMarkdown: payload.contentMarkdown,
+        bookPdf: payload.bookPdf,
+        attachments: payload.attachments,
+        lastModifiedByPubKey: myPubKey,
+        updatedAt: now,
+      });
     } else {
-      const created: StudyMaterial = {
+      this.data.materials.unshift({
         id: crypto.randomUUID(),
         subjectId: payload.subjectId,
         title: payload.title.trim(),
@@ -572,139 +686,104 @@ export class LocalStateStore {
         authorPubKey: myPubKey,
         lastModifiedByPubKey: myPubKey,
         updatedAt: now,
-      };
-      this.data.materials.unshift(created);
-      this.appendAuditLog('MATERIAL_PUBLISHED', created.id, `Опубликовано новое пособие «${created.title}»`);
+      });
     }
-
-    this.saveToDisk(this.data);
+    this.saveVaultToDisk(this.data);
     return state;
   }
 
-  public reviewMaterialProposal(
-    proposalId: string,
-    decision: 'APPROVED' | 'REJECTED',
-    comment?: string
-  ): GovernanceState {
+  public reviewMaterialProposal(proposalId: string, decision: 'APPROVED' | 'REJECTED', comment?: string): GovernanceState {
     const state = this.assertIsOwner();
-    const proposal = this.data.proposals.find((p) => p.id === proposalId);
-    if (!proposal || proposal.status !== 'PENDING') {
-      throw new Error('Запрос не найден или уже рассмотрен');
-    }
-
+    const prop = this.data.proposals.find((p) => p.id === proposalId);
+    if (!prop || prop.status !== 'PENDING') throw new Error('Запрос не найден');
     const now = Date.now();
-    const myPubKey = this.getLocalPubKey();
-    proposal.status = decision;
-    proposal.reviewedByOwnerPubKey = myPubKey;
-    if (comment?.trim()) proposal.reviewComment = comment.trim();
-    proposal.reviewedAt = now;
+    prop.status = decision;
+    prop.reviewedByOwnerPubKey = this.getLocalPubKey();
+    if (comment?.trim()) prop.reviewComment = comment.trim();
+    prop.reviewedAt = now;
 
     if (decision === 'APPROVED') {
-      if (proposal.materialId) {
-        const existing = this.data.materials.find((m) => m.id === proposal.materialId);
-        if (existing) {
-          existing.title = proposal.proposedTitle;
-          existing.contentMarkdown = proposal.proposedContentMarkdown;
-          existing.bookPdf = proposal.proposedBookPdf ?? null;
-          existing.attachments = proposal.proposedAttachments;
-          existing.lastModifiedByPubKey = proposal.proposedByAdminPubKey;
-          existing.updatedAt = now;
+      if (prop.materialId) {
+        const ex = this.data.materials.find((m) => m.id === prop.materialId);
+        if (ex) {
+          Object.assign(ex, {
+            title: prop.proposedTitle,
+            contentMarkdown: prop.proposedContentMarkdown,
+            bookPdf: prop.proposedBookPdf ?? null,
+            attachments: prop.proposedAttachments,
+            lastModifiedByPubKey: prop.proposedByAdminPubKey,
+            updatedAt: now,
+          });
         }
       } else {
         this.data.materials.unshift({
           id: crypto.randomUUID(),
-          subjectId: proposal.subjectId,
-          title: proposal.proposedTitle,
-          contentMarkdown: proposal.proposedContentMarkdown,
-          bookPdf: proposal.proposedBookPdf ?? null,
-          attachments: proposal.proposedAttachments,
-          authorPubKey: proposal.proposedByAdminPubKey,
-          lastModifiedByPubKey: proposal.proposedByAdminPubKey,
+          subjectId: prop.subjectId,
+          title: prop.proposedTitle,
+          contentMarkdown: prop.proposedContentMarkdown,
+          bookPdf: prop.proposedBookPdf ?? null,
+          attachments: prop.proposedAttachments,
+          authorPubKey: prop.proposedByAdminPubKey,
+          lastModifiedByPubKey: prop.proposedByAdminPubKey,
           updatedAt: now,
         });
       }
     }
-
-    this.appendAuditLog(
-      'PROPOSAL_REVIEWED',
-      proposal.id,
-      decision === 'APPROVED'
-        ? `Владелец одобрил публикацию пособия «${proposal.proposedTitle}»`
-        : `Владелец отклонил правку пособия «${proposal.proposedTitle}»`
-    );
-    this.saveToDisk(this.data);
+    this.saveVaultToDisk(this.data);
     return state;
   }
   public storeAttachmentFile(sourceFilePath: string): AttachmentMeta {
-    const fileBuffer = fs.readFileSync(sourceFilePath);
-    const hash = crypto.createHash('sha256').update(fileBuffer).digest('hex');
+    const buf = fs.readFileSync(sourceFilePath);
+    const hash = crypto.createHash('sha256').update(buf).digest('hex');
     const fileName = path.basename(sourceFilePath);
     const destPath = path.join(this.attachmentsDir, `${hash}_${fileName}`);
-    if (!fs.existsSync(destPath)) {
-      fs.writeFileSync(destPath, fileBuffer);
-    }
-
+    if (!fs.existsSync(destPath)) fs.writeFileSync(destPath, buf);
     return {
       id: crypto.randomUUID(),
       fileName,
       mimeType: path.extname(fileName).toLowerCase() || 'application/octet-stream',
-      sizeBytes: fileBuffer.length,
+      sizeBytes: buf.length,
       sha256Hash: hash,
     };
   }
 
   public getAttachmentDiskPath(meta: AttachmentMeta): string | null {
-    const exactPath = path.join(this.attachmentsDir, `${meta.sha256Hash}_${meta.fileName}`);
-    return fs.existsSync(exactPath) ? exactPath : null;
+    const p = path.join(this.attachmentsDir, `${meta.sha256Hash}_${meta.fileName}`);
+    return fs.existsSync(p) ? p : null;
   }
 
   public exportAttachmentBase64(meta: AttachmentMeta): string | null {
-    const diskPath = this.getAttachmentDiskPath(meta);
-    if (!diskPath) return null;
-    return fs.readFileSync(diskPath).toString('base64');
+    const p = this.getAttachmentDiskPath(meta);
+    return p ? fs.readFileSync(p).toString('base64') : null;
   }
 
   public importAttachmentBase64(meta: AttachmentMeta, base64Data: string): void {
     const destPath = path.join(this.attachmentsDir, `${meta.sha256Hash}_${meta.fileName}`);
     if (fs.existsSync(destPath)) return;
     const buf = Buffer.from(base64Data, 'base64');
-    const actualHash = crypto.createHash('sha256').update(buf).digest('hex');
-    if (actualHash === meta.sha256Hash) {
+    if (crypto.createHash('sha256').update(buf).digest('hex') === meta.sha256Hash) {
       fs.writeFileSync(destPath, buf);
     }
   }
 
-  public saveTestOrProposal(payload: {
-    materialId: string;
-    title: string;
-    questions: TestQuestion[];
-  }): GovernanceState {
+  public saveTestOrProposal(payload: { materialId: string; title: string; questions: TestQuestion[] }): GovernanceState {
     const state = this.getGovernanceState();
     const myPubKey = this.getLocalPubKey();
     const me = state.users[myPubKey];
-    if (!me || !me.isVerified) {
-      throw new Error('Ваша учётная запись ещё не подтверждена');
-    }
-
-    const material = this.data.materials.find((m) => m.id === payload.materialId);
-    if (!material) throw new Error('Учебное пособие не найдено');
-
+    if (!me || !me.isVerified) throw new Error('Учётная запись не подтверждена');
+    const mat = this.data.materials.find((m) => m.id === payload.materialId);
+    if (!mat) throw new Error('Пособие не найдено');
     const isOwner = state.owners.includes(myPubKey);
     const isAdmin = state.admins.includes(myPubKey);
-    const isSubjectTeacher =
-      me.role === 'TEACHER' && me.assignedSubjectIds.includes(material.subjectId);
-
-    if (!isOwner && !isAdmin && !isSubjectTeacher) {
-      throw new Error('Редактировать тесты может только преподаватель этого предмета');
-    }
+    const isTeacher = me.role === 'TEACHER' && me.assignedSubjectIds.includes(mat.subjectId);
+    if (!isOwner && !isAdmin && !isTeacher) throw new Error('Нет прав на редактирование тестов');
 
     const now = Date.now();
-
     if (isAdmin && !isOwner) {
-      const prop: TestProposal = {
+      this.data.testProposals.unshift({
         id: crypto.randomUUID(),
         materialId: payload.materialId,
-        subjectId: material.subjectId,
+        subjectId: mat.subjectId,
         proposedByAdminPubKey: myPubKey,
         proposedTitle: payload.title.trim(),
         proposedQuestions: payload.questions,
@@ -712,62 +791,40 @@ export class LocalStateStore {
         reviewedByOwnerPubKey: null,
         createdAt: now,
         reviewedAt: null,
-      };
-      this.data.testProposals.unshift(prop);
-      this.appendAuditLog(
-        'PROPOSAL_CREATED',
-        prop.id,
-        `Администратор предложил тест «${prop.proposedTitle}» к пособию «${material.title}»`
-      );
-      this.saveToDisk(this.data);
+      });
+      this.saveVaultToDisk(this.data);
       return state;
     }
 
-    const existing = this.data.tests.find((t) => t.materialId === payload.materialId);
-    if (existing) {
-      existing.title = payload.title.trim();
-      existing.questions = payload.questions;
-      existing.updatedAt = now;
-      this.appendAuditLog('MATERIAL_PUBLISHED', existing.id, `Обновлён тест «${existing.title}»`);
+    const ex = this.data.tests.find((t) => t.materialId === payload.materialId);
+    if (ex) {
+      Object.assign(ex, { title: payload.title.trim(), questions: payload.questions, updatedAt: now });
     } else {
-      const created: MaterialTest = {
+      this.data.tests.unshift({
         id: crypto.randomUUID(),
         materialId: payload.materialId,
-        subjectId: material.subjectId,
+        subjectId: mat.subjectId,
         title: payload.title.trim(),
         questions: payload.questions,
         authorPubKey: myPubKey,
         updatedAt: now,
-      };
-      this.data.tests.unshift(created);
-      this.appendAuditLog('MATERIAL_PUBLISHED', created.id, `Создан тест «${created.title}»`);
+      });
     }
-
-    this.saveToDisk(this.data);
+    this.saveVaultToDisk(this.data);
     return state;
   }
-
-  public reviewTestProposal(
-    proposalId: string,
-    decision: 'APPROVED' | 'REJECTED'
-  ): GovernanceState {
+  public reviewTestProposal(proposalId: string, decision: 'APPROVED' | 'REJECTED'): GovernanceState {
     const state = this.assertIsOwner();
     const prop = this.data.testProposals.find((p) => p.id === proposalId);
-    if (!prop || prop.status !== 'PENDING') {
-      throw new Error('Запрос на тест не найден или уже рассмотрен');
-    }
-
+    if (!prop || prop.status !== 'PENDING') throw new Error('Запрос не найден');
     const now = Date.now();
     prop.status = decision;
     prop.reviewedByOwnerPubKey = this.getLocalPubKey();
     prop.reviewedAt = now;
-
     if (decision === 'APPROVED') {
-      const existing = this.data.tests.find((t) => t.materialId === prop.materialId);
-      if (existing) {
-        existing.title = prop.proposedTitle;
-        existing.questions = prop.proposedQuestions;
-        existing.updatedAt = now;
+      const ex = this.data.tests.find((t) => t.materialId === prop.materialId);
+      if (ex) {
+        Object.assign(ex, { title: prop.proposedTitle, questions: prop.proposedQuestions, updatedAt: now });
       } else {
         this.data.tests.unshift({
           id: crypto.randomUUID(),
@@ -780,116 +837,47 @@ export class LocalStateStore {
         });
       }
     }
-
-    this.appendAuditLog(
-      'PROPOSAL_REVIEWED',
-      prop.id,
-      decision === 'APPROVED'
-        ? `Владелец одобрил публикацию теста «${prop.proposedTitle}»`
-        : `Владелец отклонил тест «${prop.proposedTitle}»`
-    );
-    this.saveToDisk(this.data);
+    this.saveVaultToDisk(this.data);
     return state;
   }
 
   public recordTestCompletion(testId: string, score: number, total: number): GovernanceState {
     const state = this.getGovernanceState();
     const test = this.data.tests.find((t) => t.id === testId);
-    const me = state.users[this.getLocalPubKey()];
-    if (test && me) {
-      const results = this.data.testResults ?? {};
-      const prev = results[test.id];
-      if (!prev || score >= prev.bestScore) {
-        results[test.id] = { bestScore: score, total };
-      }
-      this.data.testResults = results;
-
-      this.appendAuditLog(
-        'TEST_COMPLETED',
-        test.id,
-        `${me.profile.fullName} завершил тест «${test.title}» с результатом ${score} из ${total}`
-      );
-      this.saveToDisk(this.data);
+    if (test) {
+      const prev = this.data.testResults[test.id];
+      if (!prev || score >= prev.bestScore) this.data.testResults[test.id] = { bestScore: score, total };
+      this.appendAuditLog('TEST_COMPLETED', test.id, `Тест «${test.title}» завершён: ${score}/${total}`);
+      this.saveVaultToDisk(this.data);
     }
     return state;
   }
 
   public getAllReferencedAttachments(): AttachmentMeta[] {
     const testImages = [
-      ...this.data.tests.flatMap((t) =>
-        t.questions.map((q) => q.image).filter((img): img is AttachmentMeta => Boolean(img))
-      ),
-      ...this.data.testProposals.flatMap((tp) =>
-        tp.proposedQuestions.map((q) => q.image).filter((img): img is AttachmentMeta => Boolean(img))
-      ),
+      ...this.data.tests.flatMap((t) => t.questions.map((q) => q.image).filter((i): i is AttachmentMeta => Boolean(i))),
+      ...this.data.testProposals.flatMap((tp) => tp.proposedQuestions.map((q) => q.image).filter((i): i is AttachmentMeta => Boolean(i))),
     ];
     return [
       ...this.data.materials.flatMap((m) => (m.bookPdf ? [m.bookPdf, ...m.attachments] : m.attachments)),
-      ...this.data.proposals.flatMap((p) =>
-        p.proposedBookPdf ? [p.proposedBookPdf, ...p.proposedAttachments] : p.proposedAttachments
-      ),
+      ...this.data.proposals.flatMap((p) => (p.proposedBookPdf ? [p.proposedBookPdf, ...p.proposedAttachments] : p.proposedAttachments)),
       ...testImages,
     ];
   }
 
   public getMissingAttachments(): AttachmentMeta[] {
     const seen = new Set<string>();
-    const missing: AttachmentMeta[] = [];
-    for (const att of this.getAllReferencedAttachments()) {
-      if (seen.has(att.sha256Hash)) continue;
+    return this.getAllReferencedAttachments().filter((att) => {
+      if (seen.has(att.sha256Hash)) return false;
       seen.add(att.sha256Hash);
-      if (!this.getAttachmentDiskPath(att)) {
-        missing.push(att);
-      }
-    }
-    return missing;
+      return !this.getAttachmentDiskPath(att);
+    });
   }
 
   public findAttachmentByHash(sha256Hash: string): AttachmentMeta | null {
     return this.getAllReferencedAttachments().find((a) => a.sha256Hash === sha256Hash) ?? null;
   }
-
-  public exportKeyBackup(): string {
-    return Buffer.from(
-      JSON.stringify({
-        keyPair: this.data.keyPair,
-        networkId: this.data.networkId,
-        networkName: this.data.networkName,
-        networkSecret: this.data.networkSecret,
-      }),
-      'utf-8'
-    ).toString('base64');
-  }
-
-  public importKeyBackup(backupBase64: string): GovernanceState {
-    const parsed = JSON.parse(Buffer.from(backupBase64.trim(), 'base64').toString('utf-8')) as {
-      keyPair?: KeyPair;
-      networkId?: string | null;
-      networkName?: string | null;
-      networkSecret?: string | null;
-    };
-    if (!parsed.keyPair?.publicKeyHex || !parsed.keyPair?.privateKeyHex) {
-      throw new Error('Некорректный формат резервного ключа');
-    }
-    this.data.keyPair = parsed.keyPair;
-    if (parsed.networkId) this.data.networkId = parsed.networkId;
-    if (parsed.networkName) this.data.networkName = parsed.networkName;
-    if (parsed.networkSecret) this.data.networkSecret = parsed.networkSecret;
-    this.saveToDisk(this.data);
-    return this.getGovernanceState();
-  }
-
-  public exportSyncPayload(): {
-    networkId: string;
-    users: UserAccount[];
-    subjects: Subject[];
-    materials: StudyMaterial[];
-    proposals: MaterialProposal[];
-    tests: MaterialTest[];
-    testProposals: TestProposal[];
-    governanceEvents: GovernanceEvent[];
-    auditLogs: AuditLogEntry[];
-  } | null {
+  public exportSyncPayload() {
     if (!this.data.networkId) return null;
     return {
       networkId: this.data.networkId,
@@ -904,190 +892,78 @@ export class LocalStateStore {
     };
   }
 
-  public mergeRemoteState(remote: {
-    networkId: string;
-    users: UserAccount[];
-    subjects: Subject[];
-    materials?: StudyMaterial[];
-    proposals?: MaterialProposal[];
-    tests?: MaterialTest[];
-    testProposals?: TestProposal[];
-    attachmentBlobs?: Record<string, string>;
-    governanceEvents: GovernanceEvent[];
-    auditLogs: AuditLogEntry[];
-  }): boolean {
-    if (!this.data.networkId || this.data.networkId !== remote.networkId) {
-      return false;
-    }
-
+  public mergeRemoteState(remote: NonNullable<ReturnType<LocalStateStore['exportSyncPayload']>>): boolean {
+    if (!this.data.networkId || this.data.networkId !== remote.networkId) return false;
     let changed = false;
-
-    for (const remoteUser of remote.users) {
-      const localUser = this.data.users.find((u) => u.pubKey === remoteUser.pubKey);
-      if (!localUser) {
-        this.data.users.push(remoteUser);
-        changed = true;
-      } else if (remoteUser.updatedAt > localUser.updatedAt) {
-        Object.assign(localUser, remoteUser);
-        changed = true;
-      }
-    }
-
-    const knownSubjects = new Set(this.data.subjects.map((s) => s.id));
-    for (const subj of remote.subjects) {
-      if (!knownSubjects.has(subj.id)) {
-        this.data.subjects.push(subj);
-        changed = true;
-      }
-    }
-
-    for (const remoteMat of remote.materials ?? []) {
-      const localMat = this.data.materials.find((m) => m.id === remoteMat.id);
-      if (!localMat) {
-        this.data.materials.push(remoteMat);
-        changed = true;
-      } else if (remoteMat.updatedAt > localMat.updatedAt) {
-        Object.assign(localMat, remoteMat);
-        changed = true;
-      }
-    }
-
-    for (const remoteProp of remote.proposals ?? []) {
-      const localProp = this.data.proposals.find((p) => p.id === remoteProp.id);
-      if (!localProp) {
-        this.data.proposals.push(remoteProp);
-        changed = true;
-      } else if (localProp.status === 'PENDING' && remoteProp.status !== 'PENDING') {
-        Object.assign(localProp, remoteProp);
-        changed = true;
-      }
-    }
-
-    for (const remoteTest of remote.tests ?? []) {
-      const localTest = this.data.tests.find((t) => t.id === remoteTest.id);
-      if (!localTest) {
-        this.data.tests.push(remoteTest);
-        changed = true;
-      } else if (remoteTest.updatedAt > localTest.updatedAt) {
-        Object.assign(localTest, remoteTest);
-        changed = true;
-      }
-    }
-
-    for (const remoteTestProp of remote.testProposals ?? []) {
-      const localTestProp = this.data.testProposals.find((p) => p.id === remoteTestProp.id);
-      if (!localTestProp) {
-        this.data.testProposals.push(remoteTestProp);
-        changed = true;
-      } else if (localTestProp.status === 'PENDING' && remoteTestProp.status !== 'PENDING') {
-        Object.assign(localTestProp, remoteTestProp);
-        changed = true;
-      }
-    }
-
-    if (remote.attachmentBlobs) {
-      const testImgs = [
-        ...this.data.tests.flatMap((t) => t.questions.map((q) => q.image).filter((img): img is AttachmentMeta => Boolean(img))),
-        ...this.data.testProposals.flatMap((tp) =>
-          tp.proposedQuestions.map((q) => q.image).filter((img): img is AttachmentMeta => Boolean(img))
-        ),
-      ];
-      const allAtts = [
-        ...this.data.materials.flatMap((m) => (m.bookPdf ? [m.bookPdf, ...m.attachments] : m.attachments)),
-        ...this.data.proposals.flatMap((p) =>
-          p.proposedBookPdf ? [p.proposedBookPdf, ...p.proposedAttachments] : p.proposedAttachments
-        ),
-        ...testImgs,
-      ];
-      for (const att of allAtts) {
-        const blob = remote.attachmentBlobs[att.sha256Hash];
-        if (blob && !this.getAttachmentDiskPath(att)) {
-          this.importAttachmentBase64(att, blob);
-          changed = true;
-        }
-      }
-    }
-
-    const knownEvents = new Set(this.data.governanceEvents.map((e) => e.id));
     for (const ev of remote.governanceEvents) {
-      if (!knownEvents.has(ev.id)) {
-        this.data.governanceEvents.push(ev);
-        changed = true;
-      }
+      if (!this.data.governanceEvents.some((e) => e.id === ev.id)) { this.data.governanceEvents.push(ev); changed = true; }
     }
+    const verifiedGov = computeGovernanceState(
+      this.data.networkId,
+      this.data.networkName ?? '',
+      [...this.data.users, ...remote.users],
+      this.data.governanceEvents
+    );
+    const trustedVerifiers = new Set([...verifiedGov.owners, ...verifiedGov.admins]);
 
-    const knownLogs = new Set(this.data.auditLogs.map((l) => l.id));
+    for (const ru of remote.users) {
+      if (ru.isVerified && (!ru.verifiedByPubKey || !trustedVerifiers.has(ru.verifiedByPubKey))) {
+        continue;
+      }
+      const lu = this.data.users.find((u) => u.pubKey === ru.pubKey);
+      if (!lu) { this.data.users.push(ru); changed = true; }
+      else if (ru.updatedAt > lu.updatedAt) { Object.assign(lu, ru); changed = true; }
+    }
+    for (const s of remote.subjects) {
+      if (!this.data.subjects.some((ls) => ls.id === s.id)) { this.data.subjects.push(s); changed = true; }
+    }
+    for (const rm of remote.materials) {
+      const lm = this.data.materials.find((m) => m.id === rm.id);
+      if (!lm) { this.data.materials.push(rm); changed = true; }
+      else if (rm.updatedAt > lm.updatedAt) { Object.assign(lm, rm); changed = true; }
+    }
+    for (const rp of remote.proposals) {
+      const lp = this.data.proposals.find((p) => p.id === rp.id);
+      if (!lp) { this.data.proposals.push(rp); changed = true; }
+      else if (lp.status === 'PENDING' && rp.status !== 'PENDING') { Object.assign(lp, rp); changed = true; }
+    }
+    for (const rt of remote.tests) {
+      const lt = this.data.tests.find((t) => t.id === rt.id);
+      if (!lt) { this.data.tests.push(rt); changed = true; }
+      else if (rt.updatedAt > lt.updatedAt) { Object.assign(lt, rt); changed = true; }
+    }
+    for (const rtp of remote.testProposals) {
+      const ltp = this.data.testProposals.find((p) => p.id === rtp.id);
+      if (!ltp) { this.data.testProposals.push(rtp); changed = true; }
+      else if (ltp.status === 'PENDING' && rtp.status !== 'PENDING') { Object.assign(ltp, rtp); changed = true; }
+    }
     for (const log of remote.auditLogs) {
-      if (!knownLogs.has(log.id)) {
-        this.data.auditLogs.push(log);
-        changed = true;
-      }
+      if (!this.data.auditLogs.some((l) => l.id === log.id)) { this.data.auditLogs.push(log); changed = true; }
     }
-
     if (changed) {
       this.data.auditLogs.sort((a, b) => b.timestamp - a.timestamp);
-      this.saveToDisk(this.data);
+      this.saveVaultToDisk(this.data);
     }
-
     return changed;
   }
-    public getAllNetworksSummary(): {
-    networkId: string;
-    networkName: string;
-    usersCount: number;
-    materialsCount: number;
-    localRole: SystemRole;
-    isActive: boolean;
-  }[] {
-    const result: {
-      networkId: string;
-      networkName: string;
-      usersCount: number;
-      materialsCount: number;
-      localRole: SystemRole;
-      isActive: boolean;
-    }[] = [];
 
+  public getAllNetworksSummary(): { networkId: string; networkName: string; usersCount: number; materialsCount: number; localRole: SystemRole; isActive: boolean }[] {
+    const res: { networkId: string; networkName: string; usersCount: number; materialsCount: number; localRole: SystemRole; isActive: boolean }[] = [];
     if (this.data.networkId && this.data.networkName) {
       const gov = this.getGovernanceState();
-      const me = gov.users[this.getLocalPubKey()];
-      result.push({
-        networkId: this.data.networkId,
-        networkName: this.data.networkName,
-        usersCount: this.data.users.length,
-        materialsCount: this.data.materials.length,
-        localRole: me?.role ?? 'PENDING',
-        isActive: true,
-      });
+      res.push({ networkId: this.data.networkId, networkName: this.data.networkName, usersCount: this.data.users.length, materialsCount: this.data.materials.length, localRole: gov.users[this.getLocalPubKey()]?.role ?? 'PENDING', isActive: true });
     }
-
-    for (const slot of this.data.extraNetworks ?? []) {
+    for (const slot of this.data.extraNetworks) {
       if (slot.networkId === this.data.networkId) continue;
-      const gov = computeGovernanceState(
-        slot.networkId,
-        slot.networkName,
-        slot.users,
-        slot.governanceEvents
-      );
-      const me = gov.users[this.getLocalPubKey()];
-      result.push({
-        networkId: slot.networkId,
-        networkName: slot.networkName,
-        usersCount: slot.users.length,
-        materialsCount: slot.materials.length,
-        localRole: me?.role ?? 'PENDING',
-        isActive: false,
-      });
+      const gov = computeGovernanceState(slot.networkId, slot.networkName, slot.users, slot.governanceEvents);
+      res.push({ networkId: slot.networkId, networkName: slot.networkName, usersCount: slot.users.length, materialsCount: slot.materials.length, localRole: gov.users[this.getLocalPubKey()]?.role ?? 'PENDING', isActive: false });
     }
-
-    return result;
+    return res;
   }
 
-  private archiveCurrentNetworkSlot(): void {
+  private archiveCurrentSlot(): void {
     if (!this.data.networkId || !this.data.networkName) return;
-    const extras = (this.data.extraNetworks ?? []).filter(
-      (n) => n.networkId !== this.data.networkId
-    );
+    const extras = this.data.extraNetworks.filter((n) => n.networkId !== this.data.networkId);
     extras.push({
       networkId: this.data.networkId,
       networkName: this.data.networkName,
@@ -1107,48 +983,19 @@ export class LocalStateStore {
   }
 
   public createAdditionalNetwork(networkName: string): GovernanceState {
-    const currentGov = this.assertIsOwner();
-    const myPubKey = this.getLocalPubKey();
-    const myProfile = currentGov.users[myPubKey]?.profile;
-    if (!myProfile) {
-      throw new Error('Профиль владельца не найден');
-    }
-
-    this.archiveCurrentNetworkSlot();
-    return this.createNewNetwork(networkName, myProfile);
+    this.assertIsOwner();
+    this.archiveCurrentSlot();
+    return this.createInitialNetwork(networkName);
   }
 
   public switchActiveNetwork(targetNetworkId: string): GovernanceState {
-    if (this.data.networkId === targetNetworkId) {
-      return this.getGovernanceState();
-    }
-    const targetSlot = (this.data.extraNetworks ?? []).find(
-      (n) => n.networkId === targetNetworkId
-    );
-    if (!targetSlot) {
-      throw new Error('Выбранная сеть не найдена');
-    }
-
-    this.archiveCurrentNetworkSlot();
-    this.data.extraNetworks = (this.data.extraNetworks ?? []).filter(
-      (n) => n.networkId !== targetNetworkId
-    );
-
-    this.data.networkId = targetSlot.networkId;
-    this.data.networkName = targetSlot.networkName;
-    this.data.networkSecret = targetSlot.networkSecret;
-    this.data.bootstrapEndpoints = targetSlot.bootstrapEndpoints;
-    this.data.users = targetSlot.users;
-    this.data.subjects = targetSlot.subjects;
-    this.data.materials = targetSlot.materials;
-    this.data.proposals = targetSlot.proposals;
-    this.data.tests = targetSlot.tests;
-    this.data.testProposals = targetSlot.testProposals;
-    this.data.testResults = targetSlot.testResults;
-    this.data.governanceEvents = targetSlot.governanceEvents;
-    this.data.auditLogs = targetSlot.auditLogs;
-
-    this.saveToDisk(this.data);
+    if (this.data.networkId === targetNetworkId) return this.getGovernanceState();
+    const slot = this.data.extraNetworks.find((n) => n.networkId === targetNetworkId);
+    if (!slot) throw new Error('Сеть не найдена');
+    this.archiveCurrentSlot();
+    this.data.extraNetworks = this.data.extraNetworks.filter((n) => n.networkId !== targetNetworkId);
+    Object.assign(this.data, slot);
+    this.saveVaultToDisk(this.data);
     return this.getGovernanceState();
   }
 }
